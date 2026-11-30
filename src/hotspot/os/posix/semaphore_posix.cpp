@@ -22,7 +22,8 @@
  *
  */
 
-#ifndef __APPLE__
+// Not on macOS (no POSIX unnamed semaphores) or IRIX (no sem_timedwait: semaphore_irix.cpp).
+#if !defined(__APPLE__) && !defined(IRIX)
 #include "os_posix.hpp"
 #include "runtime/os.hpp"
 #include "utilities/debug.hpp"
@@ -92,5 +93,5 @@ bool PosixSemaphore::timedwait(struct timespec ts) {
     }
   }
 }
-#endif // __APPLE__
+#endif // !__APPLE__ && !IRIX
 

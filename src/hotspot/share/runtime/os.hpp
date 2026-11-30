@@ -1032,6 +1032,8 @@ class os: AllStatic {
   class Bsd;
 #elif defined(LINUX)
   class Linux;
+#elif defined(IRIX)
+  class Irix;
 #elif defined(_WINDOWS)
   class win32;
 #endif

@@ -1670,7 +1670,7 @@ jint Arguments::set_aggressive_heap_flags() {
     }
   }
 
-#if !defined(_ALLBSD_SOURCE) && !defined(AIX)  // UseLargePages is not yet supported on BSD and AIX.
+#if !defined(_ALLBSD_SOURCE) && !defined(AIX) && !defined(IRIX)  // UseLargePages is not yet supported on BSD, AIX and IRIX.
   FLAG_SET_DEFAULT(UseLargePages, true);
 #endif
 
@@ -3664,7 +3664,7 @@ jint Arguments::parse(const JavaVMInitArgs* initial_cmd_args) {
             " names that are reserved for internal use.");
   }
 
-#if defined(_ALLBSD_SOURCE) || defined(AIX)  // UseLargePages is not yet supported on BSD and AIX.
+#if defined(_ALLBSD_SOURCE) || defined(AIX) || defined(IRIX)  // UseLargePages is not yet supported on BSD, AIX and IRIX.
   UNSUPPORTED_OPTION(UseLargePages);
 #endif
 

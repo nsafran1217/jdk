@@ -1212,9 +1212,15 @@ void os::print_date_and_time(outputStream *st, char* buf, size_t buflen) {
 
   struct tm tz;
   if (localtime_pd(&tloc, &tz) != nullptr) {
+#ifdef IRIX
+    // IRIX's wcsftime takes a char* format (XPG4); strftime does the job.
+    size_t n = ::strftime(buf, buflen, "%Z", &tz);
+    if (n > 0) {
+#else
     wchar_t w_buf[80];
     size_t n = ::wcsftime(w_buf, 80, L"%Z", &tz);
     if (n > 0 && ::wcstombs(buf, w_buf, buflen) != (size_t)-1) {
+#endif
       st->print("Time: %s %s", timestring, buf);
     } else {
       st->print("Time: %s", timestring);

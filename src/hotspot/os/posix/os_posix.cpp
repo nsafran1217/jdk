@@ -63,6 +63,9 @@
 #ifdef LINUX
 #include "os_linux.hpp"
 #endif
+#ifdef IRIX
+#include "os_irix.hpp"
+#endif
 
 #include <dirent.h>
 #include <dlfcn.h>
@@ -75,7 +78,9 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#ifndef IRIX
 #include <spawn.h>
+#endif
 #include <sys/time.h>
 #include <sys/times.h>
 #include <sys/types.h>
@@ -90,6 +95,15 @@
 #endif
 
 #define ROOT_UID 0
+
+#ifdef IRIX
+  // No MAP_ANONYMOUS or MAP_NORESERVE: map /dev/zero, reserve swap on demand.
+  #define MAP_ANONYMOUS 0
+  #define MAP_NORESERVE MAP_AUTORESRV
+  #define ANON_MMAP_FD os::Irix::dev_zero_fd()
+#else
+  #define ANON_MMAP_FD -1
+#endif
 
 #ifndef MAP_ANONYMOUS
   #define MAP_ANONYMOUS MAP_ANON
@@ -148,7 +162,8 @@ void os::check_core_dump_prerequisites(char* buffer, size_t bufferSize, bool che
 
 bool os::committed_in_range(address start, size_t size, address& committed_start, size_t& committed_size) {
 
-#ifdef _AIX
+#if defined(_AIX) || defined(IRIX)
+  // No mincore(2) on IRIX.
   committed_start = start;
   committed_size = size;
   return true;
@@ -181,7 +196,7 @@ bool os::committed_in_range(address start, size_t size, address& committed_start
 
     // Get stable read
     int fail_count = 0;
-    while ((mincore_return_value = mincore(loop_base, pages_to_query * page_sz, vec)) == -1 && errno == EAGAIN){
+    while ((mincore_return_value = mincore((char*)loop_base, pages_to_query * page_sz, vec)) == -1 && errno == EAGAIN){
       if (++fail_count == 1000){
         return false;
       }
@@ -386,7 +401,7 @@ static char* reserve_mmapped_memory(size_t bytes, char* requested_addr, MemTag m
   // touch an uncommitted page. Otherwise, the read/write might
   // succeed if we have enough swap space to back the physical page.
   addr = (char*)::mmap(requested_addr, bytes, PROT_NONE,
-                       flags, -1, 0);
+                       flags, ANON_MMAP_FD, 0);
 
   if (addr != MAP_FAILED) {
     MemTracker::record_virtual_memory_reserve((address)addr, bytes, CALLER_PC, mem_tag);
@@ -410,6 +425,9 @@ static int util_posix_fallocate(int fd, off_t offset, off_t len) {
     return ftruncate(fd, len);
   }
   return -1;
+#elif defined(IRIX)
+  // No posix_fallocate: extend the file (sparse).
+  return ftruncate(fd, offset + len);
 #else
   return posix_fallocate(fd, offset, len);
 #endif
@@ -524,7 +542,12 @@ char* os::map_memory_to_file_aligned(size_t size, size_t alignment, int file_des
 }
 
 int os::get_fileno(FILE* fp) {
-  return NOT_AIX(::)fileno(fp);
+  // fileno is a macro on AIX and IRIX.
+#if defined(AIX) || defined(IRIX)
+  return fileno(fp);
+#else
+  return ::fileno(fp);
+#endif
 }
 
 struct tm* os::gmtime_pd(const time_t* clock, struct tm*  res) {
@@ -598,6 +621,8 @@ void os::Posix::print_rlimit_info(outputStream* st) {
   st->print("%ld", sysconf(_SC_CHILD_MAX));
 
   print_rlimit(st, ", THREADS", RLIMIT_THREADS);
+#elif defined(IRIX)
+  print_rlimit(st, ", PTHREAD", RLIMIT_PTHREAD);
 #else
   print_rlimit(st, ", NPROC", RLIMIT_NPROC);
 #endif
@@ -719,7 +744,7 @@ static bool is_allocatable(size_t s) {
   // Use raw anonymous mmap here; no need to go through any
   // of our reservation layers. We will unmap right away.
   void* p = ::mmap(nullptr, s, PROT_NONE,
-                   MAP_PRIVATE | MAP_NORESERVE | MAP_ANONYMOUS, -1, 0);
+                   MAP_PRIVATE | MAP_NORESERVE | MAP_ANONYMOUS, ANON_MMAP_FD, 0);
   if (p == MAP_FAILED) {
     return false;
   } else {
@@ -2001,7 +2026,17 @@ int os::fork_and_exec(const char* cmd) {
   // Note: cast is needed because posix_spawn() requires - for compatibility with ancient
   // C-code - a non-const argv/envp pointer array. But it is fine to hand in literal
   // strings and just cast the constness away. See also ProcessImpl_md.c.
+#ifdef IRIX
+  // No posix_spawn on IRIX.
+  pid = ::fork();
+  if (pid == 0) {
+    ::execve("/bin/sh", (char* const*) argv, env);
+    ::_exit(127);
+  }
+  int rc = (pid > 0) ? 0 : errno;
+#else
   int rc = ::posix_spawn(&pid, "/bin/sh", nullptr, nullptr, (char**) argv, env);
+#endif
   if (rc == 0) {
     int status;
     // Wait for the child process to exit.  This returns immediately if

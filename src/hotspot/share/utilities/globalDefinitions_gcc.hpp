@@ -59,7 +59,7 @@
 #include <limits.h>
 #include <errno.h>
 
-#if defined(LINUX) || defined(_ALLBSD_SOURCE) || defined(_AIX)
+#if defined(LINUX) || defined(_ALLBSD_SOURCE) || defined(_AIX) || defined(IRIX)
 #include <signal.h>
 #ifndef __OpenBSD__
 #include <ucontext.h>
@@ -74,6 +74,10 @@
 // checking for nanness
 #if defined(__APPLE__)
 inline int g_isnan(double f) { return isnan(f); }
+#elif defined(IRIX)
+// IRIX's <math.h> has the C99 classification macros only for MIPSpro -c99.
+inline int g_isnan(float  f) { return __builtin_isnan(f); }
+inline int g_isnan(double f) { return __builtin_isnan(f); }
 #elif defined(LINUX) || defined(_ALLBSD_SOURCE) || defined(_AIX)
 inline int g_isnan(float  f) { return isnan(f); }
 inline int g_isnan(double f) { return isnan(f); }
@@ -83,8 +87,13 @@ inline int g_isnan(double f) { return isnan(f); }
 
 // Checking for finiteness
 
+#ifdef IRIX
+inline int g_isfinite(jfloat  f)                 { return __builtin_isfinite(f); }
+inline int g_isfinite(jdouble f)                 { return __builtin_isfinite(f); }
+#else
 inline int g_isfinite(jfloat  f)                 { return isfinite(f); }
 inline int g_isfinite(jdouble f)                 { return isfinite(f); }
+#endif
 
 
 // gcc warns about applying offsetof() to non-POD object or calculating

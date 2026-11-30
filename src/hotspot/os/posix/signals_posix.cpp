@@ -168,6 +168,8 @@ static get_signal_t get_signal_action = nullptr;
 // suspend/resume support
 #if defined(__APPLE__)
   static OSXSemaphore sr_semaphore;
+#elif defined(IRIX)
+  static IrixSemaphore sr_semaphore;
 #else
   static PosixSemaphore sr_semaphore;
 #endif
@@ -548,6 +550,8 @@ void PosixSignals::unblock_error_signals() {
 #define JVM_HANDLE_XXX_SIGNAL JVM_handle_aix_signal
 #elif defined(LINUX)
 #define JVM_HANDLE_XXX_SIGNAL JVM_handle_linux_signal
+#elif defined(IRIX)
+#define JVM_HANDLE_XXX_SIGNAL JVM_handle_irix_signal
 #else
 #error who are you?
 #endif
