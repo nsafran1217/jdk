@@ -32,6 +32,8 @@ class VM_Version : public Abstract_VM_Version {
   static void initialize();
 
   constexpr static bool supports_stack_watermark_barrier() { return true; }
+  // lightweight_lock (from riscv) pushes recursive locks as consecutive lock-stack entries.
+  constexpr static bool supports_recursive_lightweight_locking() { return true; }
 
   static void initialize_cpu_information(void);
 

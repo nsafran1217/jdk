@@ -1001,11 +1001,13 @@ void MacroAssembler::double_compare(Register result, FloatRegister a, FloatRegis
   bind(done);
 }
 
+// dst may be any of the others (lcmp calls cmp_l2i(t0, a, b) with tmp = t0), so the
+// intermediate goes through $at.
 void MacroAssembler::cmp_l2i(Register dst, Register src1, Register src2, Register tmp) {
-  assert_different_registers(tmp, src1, src2);
-  slt(tmp, src1, src2);
+  assert_different_registers(rscratch, src1, src2);
+  slt(rscratch, src1, src2);
   slt(dst, src2, src1);
-  dsubu(dst, dst, tmp);
+  dsubu(dst, dst, rscratch);
 }
 
 // Native order is big-endian: byte 0 is the most significant.

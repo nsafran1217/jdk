@@ -74,8 +74,8 @@ void BarrierSetAssembler::load_at(MacroAssembler* masm, DecoratorSet decorators,
     case T_INT:     __ lw                 (dst, src); break;
     case T_LONG:    __ ld                 (dst, src); break;
     case T_ADDRESS: __ ld                 (dst, src); break;
-    case T_FLOAT:   __ flw                (f10, src); break;
-    case T_DOUBLE:  __ fld                (f10, src); break;
+    case T_FLOAT:   __ flw                (Ftos, src); break;
+    case T_DOUBLE:  __ fld                (Ftos, src); break;
     default: Unimplemented();
   }
 }
@@ -114,8 +114,8 @@ void BarrierSetAssembler::store_at(MacroAssembler* masm, DecoratorSet decorators
     case T_INT:     __ sw(val, dst); break;
     case T_LONG:    __ sd(val, dst); break;
     case T_ADDRESS: __ sd(val, dst); break;
-    case T_FLOAT:   __ fsw(f10,  dst); break;
-    case T_DOUBLE:  __ fsd(f10,  dst); break;
+    case T_FLOAT:   __ fsw(Ftos, dst); break;
+    case T_DOUBLE:  __ fsd(Ftos, dst); break;
     default: Unimplemented();
   }
 
