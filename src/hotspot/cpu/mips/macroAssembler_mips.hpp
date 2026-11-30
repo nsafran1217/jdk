@@ -696,6 +696,8 @@ class SkipIfEqual {
   ~SkipIfEqual();
 };
 
+#ifdef ASSERT
 inline bool AbstractAssembler::pd_check_instruction_mark() { return false; }
+#endif
 
 #endif // CPU_MIPS_MACROASSEMBLER_MIPS_HPP
