@@ -92,38 +92,65 @@ inline Register Register::RegisterImpl::successor() const {
   return as_Register(encoding() + 1);
 }
 
-constexpr Register zr   = as_Register( 0);
-constexpr Register at   = as_Register( 1);
-constexpr Register v0   = as_Register( 2);
-constexpr Register v1   = as_Register( 3);
-constexpr Register a0   = as_Register( 4);
-constexpr Register a1   = as_Register( 5);
-constexpr Register a2   = as_Register( 6);
-constexpr Register a3   = as_Register( 7);
-constexpr Register a4   = as_Register( 8);
-constexpr Register a5   = as_Register( 9);
-constexpr Register a6   = as_Register(10);
-constexpr Register a7   = as_Register(11);
-constexpr Register t0   = as_Register(12);
-constexpr Register t1   = as_Register(13);
-constexpr Register t2   = as_Register(14);
-constexpr Register t3   = as_Register(15);
-constexpr Register s0   = as_Register(16);
-constexpr Register s1   = as_Register(17);
-constexpr Register s2   = as_Register(18);
-constexpr Register s3   = as_Register(19);
-constexpr Register s4   = as_Register(20);
-constexpr Register s5   = as_Register(21);
-constexpr Register s6   = as_Register(22);
-constexpr Register s7   = as_Register(23);
-constexpr Register t8   = as_Register(24);
-constexpr Register t9   = as_Register(25);
-constexpr Register k0   = as_Register(26);
-constexpr Register k1   = as_Register(27);
-constexpr Register gp   = as_Register(28);
-constexpr Register sp   = as_Register(29);
-constexpr Register fp   = as_Register(30);
-constexpr Register ra   = as_Register(31);
+constexpr Register r0  = as_Register( 0);
+constexpr Register r1  = as_Register( 1);
+constexpr Register r2  = as_Register( 2);
+constexpr Register r3  = as_Register( 3);
+constexpr Register r4  = as_Register( 4);
+constexpr Register r5  = as_Register( 5);
+constexpr Register r6  = as_Register( 6);
+constexpr Register r7  = as_Register( 7);
+constexpr Register r8  = as_Register( 8);
+constexpr Register r9  = as_Register( 9);
+constexpr Register r10 = as_Register(10);
+constexpr Register r11 = as_Register(11);
+constexpr Register r12 = as_Register(12);
+constexpr Register r13 = as_Register(13);
+constexpr Register r14 = as_Register(14);
+constexpr Register r15 = as_Register(15);
+constexpr Register r16 = as_Register(16);
+constexpr Register r17 = as_Register(17);
+constexpr Register r18 = as_Register(18);
+constexpr Register r19 = as_Register(19);
+constexpr Register r20 = as_Register(20);
+constexpr Register r21 = as_Register(21);
+constexpr Register r22 = as_Register(22);
+constexpr Register r23 = as_Register(23);
+constexpr Register r24 = as_Register(24);
+constexpr Register r25 = as_Register(25);
+constexpr Register r26 = as_Register(26);
+constexpr Register r27 = as_Register(27);
+constexpr Register r28 = as_Register(28);
+constexpr Register r29 = as_Register(29);
+constexpr Register r30 = as_Register(30);
+constexpr Register r31 = as_Register(31);
+
+// N64 names. $s0-$s7 (r16-r23) have none here: HotSpot's typedefs s1/s2/s4/s8 (signed
+// integers) take those identifiers. Use r16-r23, or the roles in assembler_mips.hpp.
+constexpr Register zr   = r0;
+constexpr Register at   = r1;
+constexpr Register v0   = r2;
+constexpr Register v1   = r3;
+constexpr Register a0   = r4;
+constexpr Register a1   = r5;
+constexpr Register a2   = r6;
+constexpr Register a3   = r7;
+constexpr Register a4   = r8;
+constexpr Register a5   = r9;
+constexpr Register a6   = r10;
+constexpr Register a7   = r11;
+constexpr Register t0   = r12;
+constexpr Register t1   = r13;
+constexpr Register t2   = r14;
+constexpr Register t3   = r15;
+constexpr Register t8   = r24;
+constexpr Register t9   = r25;
+constexpr Register k0   = r26;
+constexpr Register k1   = r27;
+constexpr Register gp   = r28;
+constexpr Register sp   = r29;
+constexpr Register fp   = r30;
+constexpr Register ra   = r31;
 
 // The floating-point registers: 32 x 64 bits (N64 runs with Status.FR = 1).
 class FloatRegister {

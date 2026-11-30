@@ -92,9 +92,6 @@ void VM_Version::initialize() {
 
   // pref exists but no stub uses it yet.
   FLAG_SET_DEFAULT(AllocatePrefetchDistance, 0);
-
-  // hs_err instruction decoding needs a disassembler this port doesn't have.
-  UNSUPPORTED_OPTION(DecodeErrorContext);
 }
 
 void VM_Version::initialize_cpu_information(void) {

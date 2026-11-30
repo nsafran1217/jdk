@@ -1,0 +1,53 @@
+/*
+ * Copyright (c) 2026, IRIX port contributors. All rights reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ * This code is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License version 2 only, as
+ * published by the Free Software Foundation.
+ *
+ * This code is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+ * version 2 for more details (a copy is included in the LICENSE file that
+ * accompanied this code).
+ *
+ * You should have received a copy of the GNU General Public License version
+ * 2 along with this work; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+ */
+
+
+#include "asm/assembler.hpp"
+#include "asm/assembler.inline.hpp"
+#include "interpreter/interpreter.hpp"
+#include "memory/resourceArea.hpp"
+#include "runtime/sharedRuntime.hpp"
+
+// The target of the branch or jump at 'branch'.
+address Assembler::branch_target(address branch) {
+  mips::insn_t insn = *(mips::insn_t*)branch;
+  if (mips::IsJType(insn)) {
+    uintptr_t region = (uintptr_t)(branch + instruction_size) & ~(uintptr_t)0x0fffffff;
+    return (address)(region | (uintptr_t)(insn & 0x3ffffff) << 2);
+  }
+  return branch + instruction_size + (int64_t)mips::BranchOffset(insn) * instruction_size;
+}
+
+void Assembler::patch_branch(address branch, address target) {
+  mips::insn_t* p = (mips::insn_t*)branch;
+  mips::insn_t insn = *p;
+  if (mips::IsJType(insn)) {
+    guarantee((((uintptr_t)(branch + instruction_size)) & ~(uintptr_t)0x0fffffff) ==
+              (((uintptr_t)target) & ~(uintptr_t)0x0fffffff), "j/jal target outside the 256 MB region");
+    *p = (insn & 0xfc000000u) | (mips::insn_t)(((uintptr_t)target >> 2) & 0x3ffffff);
+  } else {
+    int64_t delta = (int64_t)(target - (branch + instruction_size));
+    guarantee((delta & 3) == 0 && is_simm16(delta >> 2), "branch target out of range");
+    *p = mips::PatchBranchOffset(insn, (int32_t)(delta >> 2));
+  }
+}
+
+void Assembler::pd_patch_instruction(address branch, address target, const char* file, int line) {
+  patch_branch(branch, target);
+}

@@ -721,6 +721,12 @@ AC_DEFUN([FLAGS_SETUP_CFLAGS_CPU_DEP],
     $1_DEFINES_CPU_JVM="${$1_DEFINES_CPU_JVM} -D_LP64=1"
   fi
 
+  # GCC predefines "_mips" and "mips" (to 1), which breaks HotSpot's CPU_HEADER(x) ->
+  # x_mips.hpp token pasting (INCLUDE_SUFFIX_CPU is _mips). IRIX's headers use neither.
+  if test "x$FLAGS_CPU_ARCH" = xmips; then
+    $1_DEFINES_CPU_JVM="${$1_DEFINES_CPU_JVM} -U_mips -Umips"
+  fi
+
   # toolchain dependent, per-cpu
   if test "x$TOOLCHAIN_TYPE" = xmicrosoft; then
     if test "x$FLAGS_CPU" = xaarch64; then

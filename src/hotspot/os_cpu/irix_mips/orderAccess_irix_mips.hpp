@@ -32,6 +32,8 @@
 // constraint uses it. The R10000 family is documented as sequentially consistent, which
 // would make most of these unnecessary; that is unverified, so this stays conservative.
 #define MIPS_SYNC __sync_synchronize()
+// The name atomic_irix_mips.hpp (from the Zero port) uses.
+#define FULL_MEM_BARRIER MIPS_SYNC
 
 inline void OrderAccess::loadload()   { MIPS_SYNC; }
 inline void OrderAccess::storestore() { MIPS_SYNC; }
