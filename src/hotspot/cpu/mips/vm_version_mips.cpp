@@ -23,6 +23,19 @@
 #include "runtime/os.hpp"
 #include "runtime/vm_version.hpp"
 
+// IRIX caps a process's address space at rlimit_vmem (2GB on the Octanes, systune). The
+// default reservations (1GB of compressed class space, 240MB of tiered code cache, plus the
+// heap) left malloc too little: C2 compilations failed in Chunk::new. Smaller defaults,
+// as ergonomic values (tiered sizing multiplies a default ReservedCodeCacheSize by five).
+void VM_Version::init_before_ergo() {
+  if (FLAG_IS_DEFAULT(CompressedClassSpaceSize)) {
+    FLAG_SET_ERGO(CompressedClassSpaceSize, 128 * M);
+  }
+  if (FLAG_IS_DEFAULT(ReservedCodeCacheSize)) {
+    FLAG_SET_ERGO(ReservedCodeCacheSize, 64 * M);
+  }
+}
+
 void VM_Version::initialize() {
   // Misaligned loads and stores trap; IRIX fixes them up in the kernel, far slower than
   // the split accesses HotSpot emits when it knows alignment isn't guaranteed.

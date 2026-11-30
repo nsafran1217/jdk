@@ -30,6 +30,8 @@ class VM_Version : public Abstract_VM_Version {
   constexpr static bool supports_fast_class_init_checks() { return true; }
 
   static void initialize();
+  // Before ergonomics: address-space defaults for IRIX (vm_version_mips.cpp).
+  static void init_before_ergo();
 
   constexpr static bool supports_stack_watermark_barrier() { return true; }
   // lightweight_lock (from riscv) pushes recursive locks as consecutive lock-stack entries.

@@ -31,6 +31,7 @@
 #include "jlong.h"
 #include "java_nio_MappedMemoryUtils.h"
 #include <assert.h>
+#include <errno.h>
 #include <sys/mman.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -49,7 +50,10 @@ void JNICALL MappedMemoryUtils_load0(JNIEnv *env, jobject obj, jlong address,
 {
     char *a = (char *)jlong_to_ptr(address);
     int result = madvise((caddr_t)a, (size_t)len, MADV_WILLNEED);
-    if (result == -1) {
+    /* IRIX 6.5's madvise knows MADV_DONTNEED and its private advice only: EINVAL for
+     * MADV_WILLNEED (kern/os/as/pas_mmapsubr.c, pas_madvise). It is only a hint, and
+     * MappedByteBuffer.load() touches every page after this anyway. */
+    if (result == -1 && errno != EINVAL) {
         JNU_ThrowIOExceptionWithMessageAndLastError(env, "madvise with advise MADV_WILLNEED failed");
     }
 }
