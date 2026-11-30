@@ -47,6 +47,7 @@
 #include "runtime/stubRoutines.hpp"
 #include "runtime/timer.hpp"
 #include "signals_posix.hpp"
+#include "logging/log.hpp"
 #include "utilities/align.hpp"
 #include "utilities/events.hpp"
 #include "utilities/vmError.hpp"
@@ -241,7 +242,21 @@ void os::current_stack_base_and_size(address* base, size_t* size) {
     limit = align_down(MIN2(limit, (size_t)(64 * M)), os::vm_page_size()) - os::vm_page_size();
     *size = MAX2(limit, mapped);
   } else {
-    *size = mapped;
+    // libpthread mmaps stacks over 320K by themselves and keeps a save area 16 bytes
+    // below the top (eoe/lib/libpthread/src/stk.c): the mapping's total size, then the
+    // guard size. The /proc mapping can be larger than the stack (IRIX merges adjacent
+    // regions), so take the bounds from the save area when it is consistent.
+    const uintptr_t* save = (const uintptr_t*)(*base - 16);
+    uintptr_t total = save[0];
+    uintptr_t guard = save[1];
+    log_debug(os, thread)("stack mapping [" PTR_FORMAT ", " PTR_FORMAT "), save area 0x%zx, 0x%zx",
+                          p2i(bottom), p2i(*base), (size_t)total, (size_t)guard);
+    if (total > 20 * 16 * K && total <= mapped + guard && guard < total &&
+        is_aligned(total, os::vm_page_size()) && is_aligned(guard, os::vm_page_size())) {
+      *size = total - guard;
+    } else {
+      *size = mapped;
+    }
   }
   assert(os::current_stack_pointer() >= *base - *size &&
          os::current_stack_pointer() < *base, "just checking");

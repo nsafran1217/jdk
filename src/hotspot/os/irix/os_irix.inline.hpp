@@ -41,9 +41,10 @@ inline bool os::uses_stack_guard_pages() {
 
 inline bool os::must_commit_stack_guard_pages() {
   assert(uses_stack_guard_pages(), "sanity check");
-  // pthread stacks are fully mapped; the primordial stack grows on demand,
-  // so its guard pages must be mapped before they can be protected.
-  return true;
+  // libpthread's stacks are fully mapped (/dev/zero), so the guard pages only need
+  // protecting. The primordial thread does not run Java on IRIX (the launcher starts
+  // a new thread).
+  return false;
 }
 
 // Bang the shadow pages if they need to be touched to be mapped.

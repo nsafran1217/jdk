@@ -185,7 +185,12 @@ void* MallocTracker::record_malloc(void* malloc_base, size_t size, MemTag mem_ta
 
   // The alignment check: 8 bytes alignment for 32 bit systems.
   //                      16 bytes alignment for 64-bit systems.
+  //                      8 bytes on IRIX N64, whose malloc aligns to 8.
+#ifdef IRIX
+  assert(((size_t)memblock & (sizeof(size_t) - 1)) == 0, "Alignment check");
+#else
   assert(((size_t)memblock & (sizeof(size_t) * 2 - 1)) == 0, "Alignment check");
+#endif
 
 #ifdef ASSERT
   // Read back
