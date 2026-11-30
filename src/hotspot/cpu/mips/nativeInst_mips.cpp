@@ -67,9 +67,10 @@ bool NativeInstruction::is_jump() const {
          p[4] == mips::Jr(rscratch->encoding()) && p[5] == mips::Nop();
 }
 
+// MacroAssembler::read_polling_page: lwu $zero, offset(base).
 bool NativeInstruction::is_safepoint_poll() const {
-  Unimplemented();
-  return false;
+  mips::insn_t insn = *(const mips::insn_t*)addr_at(0);
+  return (insn >> 26) == mips::op_lwu && ((insn >> 16) & 0x1f) == 0;
 }
 
 // ---- NativeMovConstReg
