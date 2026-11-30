@@ -208,6 +208,14 @@ handleAvailable(FD fd, jlong *pbytes)
     RESTARTABLE(fstat(fd, &buf), result);
     if (result != -1) {
         mode = buf.st_mode;
+#ifdef IRIX
+        /* IRIX pipes are STREAMS: FIONREAD reports 0, st_size is the bytes queued
+           (tools/gate/FINDINGS.md, Pipes). */
+        if (S_ISFIFO(mode)) {
+            *pbytes = buf.st_size;
+            return 1;
+        }
+#endif
         if (S_ISCHR(mode) || S_ISFIFO(mode) || S_ISSOCK(mode)) {
             int n;
             int result;

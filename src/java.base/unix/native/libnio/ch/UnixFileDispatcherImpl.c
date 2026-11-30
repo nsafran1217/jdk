@@ -190,6 +190,12 @@ Java_sun_nio_ch_UnixFileDispatcherImpl_available0(JNIEnv *env, jobject this, job
 
     if (fstat(fd, &fbuf) != -1) {
         int mode = fbuf.st_mode;
+#ifdef IRIX
+        /* IRIX pipes are STREAMS: FIONREAD reports 0, st_size is the bytes queued. */
+        if (S_ISFIFO(mode)) {
+            return (jint)fbuf.st_size;
+        }
+#endif
         if (S_ISCHR(mode) || S_ISFIFO(mode) || S_ISSOCK(mode)) {
             int n = ioctl(fd, FIONREAD, &n);
             if (n >= 0) {
