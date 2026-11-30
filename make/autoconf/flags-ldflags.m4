@@ -53,9 +53,9 @@ AC_DEFUN([FLAGS_SETUP_LDFLAGS_HELPER],
     BASIC_LDFLAGS="-Wl,-z,defs -Wl,-z,relro -Wl,-z,now -Wl,--no-as-needed -Wl,--exclude-libs,ALL"
     if test "x$OPENJDK_TARGET_OS" = xirix; then
       # No relro/now for IRIX rld. -static-libgcc: GCC links libgcc_s.so.1 by default, and
-      # IRIX doesn't have it (tools/gate/FINDINGS.md). -lc: GCC's IRIX specs don't add libc
-      # to -shared links (the position doesn't matter for a DSO).
-      BASIC_LDFLAGS="-Wl,-z,defs -Wl,--no-as-needed -Wl,--exclude-libs,ALL -static-libgcc -lc"
+      # IRIX doesn't have it (tools/gate/FINDINGS.md). (GCC's IRIX specs don't add libc to
+      # -shared links: JdkNativeCompilation.gmk appends -lc to every library's LIBS.)
+      BASIC_LDFLAGS="-Wl,-z,defs -Wl,--no-as-needed -Wl,--exclude-libs,ALL -static-libgcc"
     fi
     # Linux : remove unused code+data in link step
     if test "x$ENABLE_LINKTIME_GC" = xtrue; then

@@ -37,7 +37,7 @@ $(call FillFindCache, $(wildcard $(TOPDIR)/src/java.desktop/*/native))
 include lib/AwtLibraries.gmk
 include lib/ClientLibraries.gmk
 
-ifeq ($(call isTargetOs, aix), false)
+ifeq ($(call isTargetOs, aix irix), false)
   ##############################################################################
   # Build libjsound
   ##############################################################################

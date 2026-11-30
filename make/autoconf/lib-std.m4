@@ -69,6 +69,10 @@ AC_DEFUN_ONCE([LIB_SETUP_STD_LIBS],
       AC_MSG_RESULT([dynamic])
     else
       LIBCXX="$LIBCXX $STATIC_STDCXX_FLAGS"
+      if test "x$OPENJDK_TARGET_OS" = xirix; then
+        # IRIX's libstdc++.a uses pthread_key_create & co. (emergency EH pool, locale).
+        LIBCXX="$LIBCXX -lpthread"
+      fi
       JVM_LDFLAGS="$JVM_LDFLAGS $STATIC_STDCXX_FLAGS"
       ADLC_LDFLAGS="$ADLC_LDFLAGS $STATIC_STDCXX_FLAGS"
       # Ideally, we should test stdc++ for the BUILD toolchain separately. For now

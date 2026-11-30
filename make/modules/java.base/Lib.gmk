@@ -83,6 +83,7 @@ $(eval $(call SetupJdkLibrary, BUILD_LIBNIO, \
     JDK_LIBS := libjava libnet, \
     LIBS_linux := $(LIBDL) $(LIBPTHREAD), \
     LIBS_aix := $(LIBDL), \
+    LIBS_irix := $(LIBPTHREAD), \
     LIBS_macosx := \
         -framework CoreFoundation \
         -framework CoreServices, \
@@ -111,7 +112,8 @@ ifeq ($(call isTargetOs, macosx), true)
   TARGETS += $(BUILD_LIBOSXSECURITY)
 endif
 
-ifeq ($(call isTargetOsType, unix), true)
+# Not on IRIX: libjsig interposes sigaction via RTLD_NEXT, which IRIX rld lacks.
+ifeq ($(call isTargetOsType, unix)+$(call isTargetOs, irix), true+false)
   ##############################################################################
   ## Build libjsig
   ##############################################################################

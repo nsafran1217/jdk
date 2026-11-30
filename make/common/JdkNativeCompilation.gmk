@@ -190,7 +190,7 @@ define AddJdkLibrary
 
   # Determine if the library in question is static.
   # Ideally, we should not hardcode these
-  ifeq ($(call isTargetOs, aix)+$$($1_$2_MODULE):$$($1_$2_NAME), true+java.base:jli)
+  ifeq ($(call isTargetOs, aix irix)+$$($1_$2_MODULE):$$($1_$2_NAME), true+java.base:jli)
     $1_$2_STATIC_LIBRARY := true
   endif
   ifeq ($$($1_$2_MODULE):$$($1_$2_NAME), gtest:gtest)
@@ -464,6 +464,11 @@ define SetupJdkNativeCompilationBody
     $1_CFLAGS += -include $(IRIX_COMPAT_DIR)/irix_compat.h
     ifneq ($$($1_CXXFLAGS), )
       $1_CXXFLAGS += -include $(IRIX_COMPAT_DIR)/irix_compat.h
+    endif
+    # GCC's IRIX specs don't link libc into -shared objects. Last, so that libpthread,
+    # where a library NEEDs it, comes before libc (its symbols must win over libc's).
+    ifeq ($$($1_TYPE), LIBRARY)
+      $1_LIBS += -lc
     endif
   endif
 
