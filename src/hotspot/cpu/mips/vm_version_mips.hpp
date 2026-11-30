@@ -26,6 +26,9 @@
 
 class VM_Version : public Abstract_VM_Version {
  public:
+  // clinit_barrier (macroAssembler_mips.cpp) checks InstanceKlass::_init_thread inline.
+  constexpr static bool supports_fast_class_init_checks() { return true; }
+
   static void initialize();
 
   constexpr static bool supports_stack_watermark_barrier() { return true; }

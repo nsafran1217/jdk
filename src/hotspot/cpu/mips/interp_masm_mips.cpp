@@ -223,7 +223,9 @@ void InterpreterMacroAssembler::load_resolved_reference_at_index(
 void InterpreterMacroAssembler::load_resolved_klass_at_offset(
                                 Register cpool, Register index, Register klass, Register temp) {
   shadd(temp, index, cpool, temp, LogBytesPerWord);
-  lhu(temp, Address(temp, sizeof(ConstantPool))); // temp = resolved_klass_index
+  // The slot holds (name_index << 16) | resolved_klass_index as a jint (build_int_from_shorts):
+  // big-endian, the low half is at offset 2 (as ppc).
+  lhu(temp, Address(temp, sizeof(ConstantPool) + 2)); // temp = resolved_klass_index
   ld(klass, Address(cpool, ConstantPool::resolved_klasses_offset())); // klass = cpool->_resolved_klasses
   shadd(klass, temp, klass, temp, LogBytesPerWord);
   ld(klass, Address(klass, Array<Klass*>::base_offset_in_bytes()));

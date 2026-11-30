@@ -26,6 +26,15 @@
 #include "oops/compressedKlass.hpp"
 #include "utilities/globalDefinitions.hpp"
 
+// A base below 4 GB allows unscaled encoding (base 0, shift 0); failing that, a 4 GB-aligned
+// base below 2^47, which li48 materializes (IRIX N64 user addresses are below 2^40).
 char* CompressedKlassPointers::reserve_address_space_for_compressed_classes(size_t size, bool aslr, bool optimize_for_zero_base) {
-  Unimplemented(); // MIPS: not yet ported (riscv: CompressedKlassPointers::reserve_address_space_for_compressed_classes)
+  char* result = reserve_address_space_for_unscaled_encoding(size, aslr);
+  if (result == nullptr) {
+    const uintptr_t from = nth_bit(32);
+    constexpr uintptr_t to = nth_bit(47);
+    constexpr size_t alignment = nth_bit(32);
+    result = reserve_address_space_X(from, to, size, alignment, aslr);
+  }
+  return result;
 }

@@ -1047,7 +1047,7 @@ void TemplateTable::aastore() {
   transition(vtos, vtos);
   // stack: ..., array, index, value
   __ ld(Rtos, at_tos());    // value
-  __ ld(a2, at_tos_p1()); // index
+  __ lw(a2, at_tos_p1()); // index (big-endian: an int is bytes 0-3 of its slot)
   __ ld(a3, at_tos_p2()); // array
 
   index_check(a3, a2);     // kills a1
@@ -1140,7 +1140,7 @@ void TemplateTable::sastore() {
 
 void TemplateTable::istore(int n) {
   transition(itos, vtos);
-  __ sd(Rtos, iaddress(n));
+  __ sw(Rtos, iaddress(n));   // big-endian: an int is bytes 0-3 of its slot
 }
 
 void TemplateTable::lstore(int n) {
@@ -1458,9 +1458,9 @@ void TemplateTable::iinc() {
   transition(vtos, vtos);
   __ load_signed_byte(a1, at_bcp(2)); // get constant
   locals_index(a2);
-  __ ld(Rtos, iaddress(a2, Rtos, _masm));
+  __ lw(Rtos, iaddress(a2, Rtos, _masm));   // big-endian: an int is bytes 0-3 of its slot
   __ addw(Rtos, Rtos, a1);
-  __ sd(Rtos, iaddress(a2, t0, _masm));
+  __ sw(Rtos, iaddress(a2, t0, _masm));
 }
 
 void TemplateTable::wide_iinc() {
@@ -1473,9 +1473,9 @@ void TemplateTable::wide_iinc() {
   __ orr(a1, a1, t1);
 
   locals_index_wide(a2);
-  __ ld(Rtos, iaddress(a2, t0, _masm));
+  __ lw(Rtos, iaddress(a2, t0, _masm));   // big-endian: an int is bytes 0-3 of its slot
   __ addw(Rtos, Rtos, a1);
-  __ sd(Rtos, iaddress(a2, t0, _masm));
+  __ sw(Rtos, iaddress(a2, t0, _masm));
 }
 
 void TemplateTable::convert() {
@@ -1637,7 +1637,8 @@ void TemplateTable::branch(bool is_jsr, bool is_wide) {
     __ add(t1, t1,
            in_bytes(ConstMethod::codes_offset()) - (is_wide ? 5 : 3));
     __ sub(a1, xbcp, t1);
-    __ push_i(a1);
+    // A whole word: astore and ret move the return bci as 64 bits (big-endian).
+    __ push_ptr(a1);
     // Adjust the bcp by the 16-bit displacement in a2
     __ add(xbcp, xbcp, a2);
     __ load_unsigned_byte(t0, Address(xbcp, 0));
