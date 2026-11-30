@@ -39,6 +39,9 @@
 // * Frames have riscv's shape (frame_mips.hpp): enter() saves ra at caller_sp[-1] and fp
 //   at caller_sp[-2] and sets fp = caller's sp.
 
+// riscv code is written for XLEN-bit registers.
+constexpr int XLEN = 64;
+
 class MacroAssembler : public Assembler {
  public:
   MacroAssembler(CodeBuffer* code) : Assembler(code) {}
@@ -194,29 +197,36 @@ class MacroAssembler : public Assembler {
   void cmpxchg(Register addr, Register expected, Register new_val, Register result, bool is_long);
 
   // ---- heap and metadata access -------------------------------------------------------------
-  void access_load_at(BasicType type, DecoratorSet decorators, Register dst, Address src,
-                      Register tmp1, Register tmp2);
-  void access_store_at(BasicType type, DecoratorSet decorators, Address dst, Register val,
-                       Register tmp1, Register tmp2, Register tmp3);
-  void load_heap_oop(Register dst, Address src, Register tmp1 = noreg,
-                     Register tmp2 = noreg, DecoratorSet decorators = 0);
-  void load_heap_oop_not_null(Register dst, Address src, Register tmp1 = noreg,
-                              Register tmp2 = noreg, DecoratorSet decorators = 0);
-  void store_heap_oop(Address dst, Register val, Register tmp1 = noreg,
-                      Register tmp2 = noreg, Register tmp3 = noreg, DecoratorSet decorators = 0);
-  void store_heap_oop_null(Address dst);
-  void resolve_oop_handle(Register result, Register tmp1 = noreg, Register tmp2 = noreg);
-  void resolve_jobject(Register value, Register tmp1 = noreg, Register tmp2 = noreg);
+  // Heap and metadata access (riscv's).
+  void access_load_at(BasicType type, DecoratorSet decorators, Register dst, Address src, Register tmp1, Register tmp2);
+  void access_store_at(BasicType type, DecoratorSet decorators, Address dst, Register val, Register tmp1, Register tmp2, Register tmp3);
+  void load_heap_oop(Register dst, Address src, Register tmp1, Register tmp2, DecoratorSet decorators = 0);
+  void load_heap_oop_not_null(Register dst, Address src, Register tmp1, Register tmp2, DecoratorSet decorators = 0);
+  void store_heap_oop(Address dst, Register val, Register tmp1, Register tmp2, Register tmp3, DecoratorSet decorators = 0);
+  void store_heap_oop_null(Address dst) { access_store_at(T_OBJECT, IN_HEAP, dst, noreg, noreg, noreg, noreg); }
+  void resolve_oop_handle(Register result, Register tmp1, Register tmp2);
+  void resolve_weak_handle(Register result, Register tmp1, Register tmp2);
+  void resolve_jobject(Register value, Register tmp1, Register tmp2);
+  void load_method_holder_cld(Register result, Register method);
   void load_method_holder(Register holder, Register method);
-  void load_mirror(Register dst, Register method, Register tmp1 = noreg, Register tmp2 = noreg);
-  void load_klass(Register dst, Register src);
-  void store_klass(Register dst, Register src);
+  void load_mirror(Register dst, Register method, Register tmp1, Register tmp2);
+  void load_narrow_klass_compact(Register dst, Register src);
+  void load_klass(Register dst, Register src, Register tmp = t0);
+  void store_klass(Register dst, Register src, Register tmp = t0);
   void store_klass_gap(Register dst, Register src);
-  void decode_klass_not_null(Register r);
-  void encode_klass_not_null(Register dst, Register src);
+  void cmp_klass_compressed(Register oop, Register trial_klass, Register tmp, Label &L, bool equal);
+  void decode_klass_not_null(Register r, Register tmp = t0);
+  void decode_klass_not_null(Register dst, Register src, Register tmp);
+  void encode_klass_not_null(Register r, Register tmp = t0);
+  void encode_klass_not_null(Register dst, Register src, Register tmp);
   void encode_heap_oop(Register d, Register s);
+  void encode_heap_oop(Register r) { encode_heap_oop(r, r); }
+  void encode_heap_oop_not_null(Register r);
+  void encode_heap_oop_not_null(Register dst, Register src);
   void decode_heap_oop(Register d, Register s);
-  void decode_heap_oop_not_null(Register d, Register s);
+  void decode_heap_oop(Register r) { decode_heap_oop(r, r); }
+  void decode_heap_oop_not_null(Register r);
+  void decode_heap_oop_not_null(Register dst, Register src);
 
 
   // ---- riscv's helper vocabulary --------------------------------------------------------
@@ -368,6 +378,7 @@ class MacroAssembler : public Assembler {
   void dec_held_monitor_count(Register tmp);
   void push_cont_fastpath(Register java_thread = xthread);
   void pop_cont_fastpath(Register java_thread = xthread);
+#define call_Unimplemented() _call_Unimplemented((address)__PRETTY_FUNCTION__)
   virtual void _call_Unimplemented(address call_site) {
     li48(t1, (int64_t)(uintptr_t)call_site);
     stop("call_Unimplemented");
@@ -394,6 +405,56 @@ class MacroAssembler : public Assembler {
   void repne_scan(Register addr, Register value, Register count, Register tmp);
   void lightweight_lock(Register basic_lock, Register obj, Register tmp1, Register tmp2, Register tmp3, Label& slow);
   void lightweight_unlock(Register obj, Register tmp1, Register tmp2, Register tmp3, Label& slow);
+
+  void lookup_interface_method(Register recv_klass, Register intf_klass, RegisterOrConstant itable_index,
+                               Register method_result, Register scan_tmp, Label& no_such_interface,
+                               bool return_method = true);
+  void lookup_virtual_method(Register recv_klass, RegisterOrConstant vtable_index, Register method_result);
+  // The card table's byte_map_base (any 64-bit value).
+  void load_byte_map_base(Register reg);
+  void clinit_barrier(Register klass, Register tmp, Label* L_fast_path = nullptr, Label* L_slow_path = nullptr);
+  void tlab_allocate(Register obj, Register var_size_in_bytes, int con_size_in_bytes,
+                     Register tmp1, Register tmp2, Label& slow_case, bool is_far = false);
+  // riscv's form_address: here any offset is fine (the loads and stores legitimize).
+  Address form_address(Register Rd, Register base, int64_t byte_offset) { return Address(base, byte_offset); }
+  // riscv's mv(Rd, address, offset&): Rd = the address, offset = 0.
+  void mv(Register rd, address addr, int32_t& offset) { li48(rd, (int64_t)(uintptr_t)addr); offset = 0; }
+
+  // riscv's loads/stores with a temp for far addresses: ours legitimize through $at.
+  void ld(Register rd, const Address& a, Register tmp) { ld(rd, a); }
+  void sd(Register rs, const Address& a, Register tmp) { sd(rs, a); }
+
+  // All registers a C call may change (the N64 caller-saved set).
+  void push_CPU_state(bool save_vectors = false, int vector_size_in_bytes = 0) { push_call_clobbered_registers(); }
+  void pop_CPU_state(bool restore_vectors = false, int vector_size_in_bytes = 0) { pop_call_clobbered_registers(); }
+
+  // A relocated call: the NativeCall shape. Returns the call's address.
+  address reloc_call(Address entry, Register tmp = t1);
+  // Continuations are off on this port.
+  void post_call_nop();
+  static inline void assert_alignment(address pc, int alignment = Assembler::instruction_size) {
+    assert(is_aligned(pc, alignment), "bad alignment");
+  }
+
+  // Branch to equal if src1 == the word at the literal address src2.
+  void cmpptr(Register src1, const Address& src2, Label& equal, Register tmp = t0) {
+    assert_different_registers(src1, tmp);
+    li48(tmp, (int64_t)(uintptr_t)src2.target());
+    ld(tmp, Address(tmp, 0));
+    beq(src1, tmp, equal);
+  }
+
+  // Bang the stack over size bytes (and the shadow zone) below sp.
+  void bang_stack_size(Register size, Register tmp);
+
+  // Native wrapper argument moves, Java convention -> N64 C convention
+  // (SharedRuntime::c_calling_convention). tmp must not be $at.
+  void move32_64(VMRegPair src, VMRegPair dst, Register tmp = t0);
+  void float_move(VMRegPair src, VMRegPair dst, Register tmp = t0);
+  void long_move(VMRegPair src, VMRegPair dst, Register tmp = t0);
+  void double_move(VMRegPair src, VMRegPair dst, Register tmp = t0);
+  void object_move(OopMap* map, int oop_handle_offset, int framesize_in_slots,
+                   VMRegPair src, VMRegPair dst, bool is_receiver, int* receiver_offset);
 
   // Branch and jump forms
   void j(address dest)   { far_jump(dest); }
@@ -494,7 +555,7 @@ class MacroAssembler : public Assembler {
 
   // The size of the inline-cache check at a compiled method's unverified entry.
   static int ic_check_size();
-  int ic_check(int end_alignment);
+  int ic_check(int end_alignment = Assembler::instruction_size);
 
   // A dummy for shared code that asks for it (C2 only).
   virtual bool in_scratch_emit_size() { return false; }

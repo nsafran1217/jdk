@@ -30,6 +30,13 @@
 #include "runtime/os.hpp"
 #include "runtime/sharedRuntime.hpp"
 #include "runtime/stubRoutines.hpp"
+#include "gc/shared/barrierSet.hpp"
+#include "gc/shared/barrierSetAssembler.hpp"
+#include "gc/shared/cardTable.hpp"
+#include "compiler/oopMap.hpp"
+#include "code/compiledIC.hpp"
+#include "runtime/jniHandles.hpp"
+#include "gc/shared/cardTableBarrierSet.hpp"
 #include "runtime/continuation.hpp"
 #include "runtime/lockStack.hpp"
 #include "runtime/safepointMechanism.hpp"
@@ -485,26 +492,353 @@ void MacroAssembler::cmpxchg(Register addr, Register expected, Register new_val,
 
 // ---- heap and metadata access (M1-2) ------------------------------------------------------
 
-void MacroAssembler::access_load_at(BasicType type, DecoratorSet decorators, Register dst, Address src,
-                                    Register tmp1, Register tmp2) { Unimplemented(); }
-void MacroAssembler::access_store_at(BasicType type, DecoratorSet decorators, Address dst, Register val,
-                                     Register tmp1, Register tmp2, Register tmp3) { Unimplemented(); }
-void MacroAssembler::load_heap_oop(Register dst, Address src, Register tmp1, Register tmp2, DecoratorSet decorators) { Unimplemented(); }
-void MacroAssembler::load_heap_oop_not_null(Register dst, Address src, Register tmp1, Register tmp2, DecoratorSet decorators) { Unimplemented(); }
-void MacroAssembler::store_heap_oop(Address dst, Register val, Register tmp1, Register tmp2, Register tmp3, DecoratorSet decorators) { Unimplemented(); }
-void MacroAssembler::store_heap_oop_null(Address dst) { Unimplemented(); }
-void MacroAssembler::resolve_oop_handle(Register result, Register tmp1, Register tmp2) { Unimplemented(); }
-void MacroAssembler::resolve_jobject(Register value, Register tmp1, Register tmp2) { Unimplemented(); }
-void MacroAssembler::load_method_holder(Register holder, Register method) { Unimplemented(); }
-void MacroAssembler::load_mirror(Register dst, Register method, Register tmp1, Register tmp2) { Unimplemented(); }
-void MacroAssembler::load_klass(Register dst, Register src) { Unimplemented(); }
-void MacroAssembler::store_klass(Register dst, Register src) { Unimplemented(); }
-void MacroAssembler::store_klass_gap(Register dst, Register src) { Unimplemented(); }
-void MacroAssembler::decode_klass_not_null(Register r) { Unimplemented(); }
-void MacroAssembler::encode_klass_not_null(Register dst, Register src) { Unimplemented(); }
-void MacroAssembler::encode_heap_oop(Register d, Register s) { Unimplemented(); }
-void MacroAssembler::decode_heap_oop(Register d, Register s) { Unimplemented(); }
-void MacroAssembler::decode_heap_oop_not_null(Register d, Register s) { Unimplemented(); }
+// From macroAssembler_riscv.cpp.
+
+void MacroAssembler::access_load_at(BasicType type, DecoratorSet decorators,
+                                    Register dst, Address src,
+                                    Register tmp1, Register tmp2) {
+  BarrierSetAssembler *bs = BarrierSet::barrier_set()->barrier_set_assembler();
+  decorators = AccessInternal::decorator_fixup(decorators, type);
+  bool as_raw = (decorators & AS_RAW) != 0;
+  if (as_raw) {
+    bs->BarrierSetAssembler::load_at(this, decorators, type, dst, src, tmp1, tmp2);
+  } else {
+    bs->load_at(this, decorators, type, dst, src, tmp1, tmp2);
+  }
+}
+
+void MacroAssembler::access_store_at(BasicType type, DecoratorSet decorators,
+                                     Address dst, Register val,
+                                     Register tmp1, Register tmp2, Register tmp3) {
+  BarrierSetAssembler *bs = BarrierSet::barrier_set()->barrier_set_assembler();
+  decorators = AccessInternal::decorator_fixup(decorators, type);
+  bool as_raw = (decorators & AS_RAW) != 0;
+  if (as_raw) {
+    bs->BarrierSetAssembler::store_at(this, decorators, type, dst, val, tmp1, tmp2, tmp3);
+  } else {
+    bs->store_at(this, decorators, type, dst, val, tmp1, tmp2, tmp3);
+  }
+}
+
+void MacroAssembler::load_heap_oop(Register dst, Address src, Register tmp1,
+                                   Register tmp2, DecoratorSet decorators) {
+  access_load_at(T_OBJECT, IN_HEAP | decorators, dst, src, tmp1, tmp2);
+}
+
+void MacroAssembler::load_heap_oop_not_null(Register dst, Address src, Register tmp1,
+                                            Register tmp2, DecoratorSet decorators) {
+  access_load_at(T_OBJECT, IN_HEAP | IS_NOT_NULL, dst, src, tmp1, tmp2);
+}
+
+void MacroAssembler::store_heap_oop(Address dst, Register val, Register tmp1,
+                                    Register tmp2, Register tmp3, DecoratorSet decorators) {
+  access_store_at(T_OBJECT, IN_HEAP | decorators, dst, val, tmp1, tmp2, tmp3);
+}
+
+void MacroAssembler::resolve_oop_handle(Register result, Register tmp1, Register tmp2) {
+  // OopHandle::resolve is an indirection.
+  assert_different_registers(result, tmp1, tmp2);
+  access_load_at(T_OBJECT, IN_NATIVE, result, Address(result, 0), tmp1, tmp2);
+}
+
+void MacroAssembler::resolve_weak_handle(Register result, Register tmp1, Register tmp2) {
+  assert_different_registers(result, tmp1, tmp2);
+  Label resolved;
+
+  // A null weak handle resolves to null.
+  beqz(result, resolved);
+
+  // Only 64 bit platforms support GCs that require a tmp register
+  // Only IN_HEAP loads require a thread_tmp register
+  // WeakHandle::resolve is an indirection like jweak.
+  access_load_at(T_OBJECT, IN_NATIVE | ON_PHANTOM_OOP_REF,
+                 result, Address(result), tmp1, tmp2);
+  bind(resolved);
+}
+
+void MacroAssembler::resolve_jobject(Register value, Register tmp1, Register tmp2) {
+  assert_different_registers(value, tmp1, tmp2);
+  Label done, tagged, weak_tagged;
+
+  beqz(value, done);           // Use null as-is.
+  // Test for tag.
+  andi(tmp1, value, JNIHandles::tag_mask);
+  bnez(tmp1, tagged);
+
+  // Resolve local handle
+  access_load_at(T_OBJECT, IN_NATIVE | AS_RAW, value, Address(value, 0), tmp1, tmp2);
+  verify_oop(value);
+  j(done);
+
+  bind(tagged);
+  // Test for jweak tag.
+  STATIC_ASSERT(JNIHandles::TypeTag::weak_global == 0b1);
+  test_bit(tmp1, value, exact_log2(JNIHandles::TypeTag::weak_global));
+  bnez(tmp1, weak_tagged);
+
+  // Resolve global handle
+  access_load_at(T_OBJECT, IN_NATIVE, value,
+                 Address(value, -JNIHandles::TypeTag::global), tmp1, tmp2);
+  verify_oop(value);
+  j(done);
+
+  bind(weak_tagged);
+  // Resolve jweak.
+  access_load_at(T_OBJECT, IN_NATIVE | ON_PHANTOM_OOP_REF, value,
+                 Address(value, -JNIHandles::TypeTag::weak_global), tmp1, tmp2);
+  verify_oop(value);
+
+  bind(done);
+}
+
+void MacroAssembler::load_method_holder_cld(Register result, Register method) {
+  load_method_holder(result, method);
+  ld(result, Address(result, InstanceKlass::class_loader_data_offset()));
+}
+
+void MacroAssembler::load_method_holder(Register holder, Register method) {
+  ld(holder, Address(method, Method::const_offset()));                      // ConstMethod*
+  ld(holder, Address(holder, ConstMethod::constants_offset()));             // ConstantPool*
+  ld(holder, Address(holder, ConstantPool::pool_holder_offset()));          // InstanceKlass*
+}
+
+void MacroAssembler::load_mirror(Register dst, Register method, Register tmp1, Register tmp2) {
+  const int mirror_offset = in_bytes(Klass::java_mirror_offset());
+  ld(dst, Address(xmethod, Method::const_offset()));
+  ld(dst, Address(dst, ConstMethod::constants_offset()));
+  ld(dst, Address(dst, ConstantPool::pool_holder_offset()));
+  ld(dst, Address(dst, mirror_offset));
+  resolve_oop_handle(dst, tmp1, tmp2);
+}
+
+void MacroAssembler::load_narrow_klass_compact(Register dst, Register src) {
+  assert(UseCompactObjectHeaders, "expects UseCompactObjectHeaders");
+  ld(dst, Address(src, oopDesc::mark_offset_in_bytes()));
+  srli(dst, dst, markWord::klass_shift);
+}
+
+void MacroAssembler::load_klass(Register dst, Register src, Register tmp) {
+  assert_different_registers(dst, tmp);
+  assert_different_registers(src, tmp);
+  if (UseCompactObjectHeaders) {
+    load_narrow_klass_compact(dst, src);
+    decode_klass_not_null(dst, tmp);
+  } else if (UseCompressedClassPointers) {
+    lwu(dst, Address(src, oopDesc::klass_offset_in_bytes()));
+    decode_klass_not_null(dst, tmp);
+  } else {
+    ld(dst, Address(src, oopDesc::klass_offset_in_bytes()));
+  }
+}
+
+void MacroAssembler::store_klass(Register dst, Register src, Register tmp) {
+  // FIXME: Should this be a store release? concurrent gcs assumes
+  // klass length is valid if klass field is not null.
+  assert(!UseCompactObjectHeaders, "not with compact headers");
+  if (UseCompressedClassPointers) {
+    encode_klass_not_null(src, tmp);
+    sw(src, Address(dst, oopDesc::klass_offset_in_bytes()));
+  } else {
+    sd(src, Address(dst, oopDesc::klass_offset_in_bytes()));
+  }
+}
+
+void MacroAssembler::store_klass_gap(Register dst, Register src) {
+  assert(!UseCompactObjectHeaders, "not with compact headers");
+  if (UseCompressedClassPointers) {
+    // Store to klass gap in destination
+    sw(src, Address(dst, oopDesc::klass_gap_offset_in_bytes()));
+  }
+}
+
+void MacroAssembler::cmp_klass_compressed(Register oop, Register trial_klass, Register tmp, Label &L, bool equal) {
+  if (UseCompactObjectHeaders) {
+    load_narrow_klass_compact(tmp, oop);
+  } else if (UseCompressedClassPointers) {
+    lwu(tmp, Address(oop, oopDesc::klass_offset_in_bytes()));
+  } else {
+    ld(tmp, Address(oop, oopDesc::klass_offset_in_bytes()));
+  }
+  if (equal) {
+    beq(trial_klass, tmp, L);
+  } else {
+    bne(trial_klass, tmp, L);
+  }
+}
+
+void MacroAssembler::decode_klass_not_null(Register r, Register tmp) {
+  assert_different_registers(r, tmp);
+  decode_klass_not_null(r, r, tmp);
+}
+
+void MacroAssembler::decode_klass_not_null(Register dst, Register src, Register tmp) {
+  assert(UseCompressedClassPointers, "should only be used for compressed headers");
+
+  if (CompressedKlassPointers::base() == nullptr) {
+    if (CompressedKlassPointers::shift() != 0) {
+      slli(dst, src, CompressedKlassPointers::shift());
+    } else {
+      mv(dst, src);
+    }
+    return;
+  }
+
+  Register xbase = dst;
+  if (dst == src) {
+    xbase = tmp;
+  }
+
+  assert_different_registers(src, xbase);
+  mv(xbase, (uintptr_t)CompressedKlassPointers::base());
+
+  if (CompressedKlassPointers::shift() != 0) {
+    Register t = src == dst ? dst : t0;
+    assert_different_registers(t, xbase);
+    shadd(dst, src, xbase, t, CompressedKlassPointers::shift());
+  } else {
+    add(dst, xbase, src);
+  }
+}
+
+void MacroAssembler::encode_klass_not_null(Register r, Register tmp) {
+  assert_different_registers(r, tmp);
+  encode_klass_not_null(r, r, tmp);
+}
+
+void MacroAssembler::encode_klass_not_null(Register dst, Register src, Register tmp) {
+  assert(UseCompressedClassPointers, "should only be used for compressed headers");
+
+  if (CompressedKlassPointers::base() == nullptr) {
+    if (CompressedKlassPointers::shift() != 0) {
+      srli(dst, src, CompressedKlassPointers::shift());
+    } else {
+      mv(dst, src);
+    }
+    return;
+  }
+
+  if (((uint64_t)CompressedKlassPointers::base() & 0xffffffff) == 0 &&
+      CompressedKlassPointers::shift() == 0) {
+    zext(dst, src, 32);
+    return;
+  }
+
+  Register xbase = dst;
+  if (dst == src) {
+    xbase = tmp;
+  }
+
+  assert_different_registers(src, xbase);
+  mv(xbase, (uintptr_t)CompressedKlassPointers::base());
+  sub(dst, src, xbase);
+  if (CompressedKlassPointers::shift() != 0) {
+    srli(dst, dst, CompressedKlassPointers::shift());
+  }
+}
+
+void MacroAssembler::encode_heap_oop(Register d, Register s) {
+  verify_oop_msg(s, "broken oop in encode_heap_oop");
+  if (CompressedOops::base() == nullptr) {
+    if (CompressedOops::shift() != 0) {
+      assert (LogMinObjAlignmentInBytes == CompressedOops::shift(), "decode alg wrong");
+      srli(d, s, LogMinObjAlignmentInBytes);
+    } else {
+      mv(d, s);
+    }
+  } else {
+    Label notNull;
+    sub(d, s, xheapbase);
+    bgez(d, notNull);
+    mv(d, zr);
+    bind(notNull);
+    if (CompressedOops::shift() != 0) {
+      assert (LogMinObjAlignmentInBytes == CompressedOops::shift(), "decode alg wrong");
+      srli(d, d, CompressedOops::shift());
+    }
+  }
+}
+
+void MacroAssembler::encode_heap_oop_not_null(Register r) {
+#ifdef ASSERT
+  if (CheckCompressedOops) {
+    Label ok;
+    bnez(r, ok);
+    stop("null oop passed to encode_heap_oop_not_null");
+    bind(ok);
+  }
+#endif
+  verify_oop_msg(r, "broken oop in encode_heap_oop_not_null");
+  if (CompressedOops::base() != nullptr) {
+    sub(r, r, xheapbase);
+  }
+  if (CompressedOops::shift() != 0) {
+    assert(LogMinObjAlignmentInBytes == CompressedOops::shift(), "decode alg wrong");
+    srli(r, r, LogMinObjAlignmentInBytes);
+  }
+}
+
+void MacroAssembler::encode_heap_oop_not_null(Register dst, Register src) {
+#ifdef ASSERT
+  if (CheckCompressedOops) {
+    Label ok;
+    bnez(src, ok);
+    stop("null oop passed to encode_heap_oop_not_null2");
+    bind(ok);
+  }
+#endif
+  verify_oop_msg(src, "broken oop in encode_heap_oop_not_null2");
+
+  Register data = src;
+  if (CompressedOops::base() != nullptr) {
+    sub(dst, src, xheapbase);
+    data = dst;
+  }
+  if (CompressedOops::shift() != 0) {
+    assert(LogMinObjAlignmentInBytes == CompressedOops::shift(), "decode alg wrong");
+    srli(dst, data, LogMinObjAlignmentInBytes);
+    data = dst;
+  }
+  if (data == src) {
+    mv(dst, src);
+  }
+}
+
+void MacroAssembler::decode_heap_oop(Register d, Register s) {
+  if (CompressedOops::base() == nullptr) {
+    if (CompressedOops::shift() != 0 || d != s) {
+      slli(d, s, CompressedOops::shift());
+    }
+  } else {
+    Label done;
+    mv(d, s);
+    beqz(s, done);
+    shadd(d, s, xheapbase, d, LogMinObjAlignmentInBytes);
+    bind(done);
+  }
+  verify_oop_msg(d, "broken oop in decode_heap_oop");
+}
+
+void MacroAssembler::decode_heap_oop_not_null(Register r) {
+  decode_heap_oop_not_null(r, r);
+}
+
+void MacroAssembler::decode_heap_oop_not_null(Register dst, Register src) {
+  assert(UseCompressedOops, "should only be used for compressed headers");
+  assert(Universe::heap() != nullptr, "java heap should be initialized");
+  // Cannot assert, unverified entry point counts instructions (see .ad file)
+  // vtableStubs also counts instructions in pd_code_size_limit.
+  // Also do not verify_oop as this is called by verify_oop.
+  if (CompressedOops::shift() != 0) {
+    assert(LogMinObjAlignmentInBytes == CompressedOops::shift(), "decode alg wrong");
+    slli(dst, src, LogMinObjAlignmentInBytes);
+    if (CompressedOops::base() != nullptr) {
+      add(dst, xheapbase, dst);
+    }
+  } else {
+    assert(CompressedOops::base() == nullptr, "sanity");
+    mv(dst, src);
+  }
+}
 
 // ---- riscv's helper vocabulary (macroAssembler_mips.hpp) ----------------------------------
 
@@ -1192,6 +1526,325 @@ void MacroAssembler::atomic_addw(Register prev, RegisterOrConstant incr, Registe
   atomic_add_impl(this, false, prev, incr, addr);
 }
 
+// ---- ported from macroAssembler_riscv.cpp (class init barrier, itable/vtable lookup, TLAB) --
+
+void MacroAssembler::clinit_barrier(Register klass, Register tmp, Label* L_fast_path, Label* L_slow_path) {
+  assert(L_fast_path != nullptr || L_slow_path != nullptr, "at least one is required");
+  assert_different_registers(klass, xthread, tmp);
+
+  Label L_fallthrough, L_tmp;
+  if (L_fast_path == nullptr) {
+    L_fast_path = &L_fallthrough;
+  } else if (L_slow_path == nullptr) {
+    L_slow_path = &L_fallthrough;
+  }
+
+  // Fast path check: class is fully initialized
+  lbu(tmp, Address(klass, InstanceKlass::init_state_offset()));
+  membar(MacroAssembler::LoadLoad | MacroAssembler::LoadStore);
+  sub(tmp, tmp, InstanceKlass::fully_initialized);
+  beqz(tmp, *L_fast_path);
+
+  // Fast path check: current thread is initializer thread
+  ld(tmp, Address(klass, InstanceKlass::init_thread_offset()));
+
+  if (L_slow_path == &L_fallthrough) {
+    beq(xthread, tmp, *L_fast_path);
+    bind(*L_slow_path);
+  } else if (L_fast_path == &L_fallthrough) {
+    bne(xthread, tmp, *L_slow_path);
+    bind(*L_fast_path);
+  } else {
+    Unimplemented();
+  }
+}
+
+void MacroAssembler::lookup_interface_method(Register recv_klass,
+                                             Register intf_klass,
+                                             RegisterOrConstant itable_index,
+                                             Register method_result,
+                                             Register scan_tmp,
+                                             Label& L_no_such_interface,
+                                             bool return_method) {
+  assert_different_registers(recv_klass, intf_klass, scan_tmp);
+  assert_different_registers(method_result, intf_klass, scan_tmp);
+  assert(recv_klass != method_result || !return_method,
+         "recv_klass can be destroyed when method isn't needed");
+  assert(itable_index.is_constant() || itable_index.as_register() == method_result,
+         "caller must use same register for non-constant itable index as for method");
+
+  // Compute start of first itableOffsetEntry (which is at the end of the vtable).
+  int vtable_base = in_bytes(Klass::vtable_start_offset());
+  int itentry_off = in_bytes(itableMethodEntry::method_offset());
+  int scan_step   = itableOffsetEntry::size() * wordSize;
+  int vte_size    = vtableEntry::size_in_bytes();
+  assert(vte_size == wordSize, "else adjust times_vte_scale");
+
+  lwu(scan_tmp, Address(recv_klass, Klass::vtable_length_offset()));
+
+  // Could store the aligned, prescaled offset in the klass.
+  shadd(scan_tmp, scan_tmp, recv_klass, scan_tmp, 3);
+  add(scan_tmp, scan_tmp, vtable_base);
+
+  if (return_method) {
+    // Adjust recv_klass by scaled itable_index, so we can free itable_index.
+    assert(itableMethodEntry::size() * wordSize == wordSize, "adjust the scaling in the code below");
+    if (itable_index.is_register()) {
+      slli(t0, itable_index.as_register(), 3);
+    } else {
+      mv(t0, itable_index.as_constant() << 3);
+    }
+    add(recv_klass, recv_klass, t0);
+    if (itentry_off) {
+      add(recv_klass, recv_klass, itentry_off);
+    }
+  }
+
+  Label search, found_method;
+
+  ld(method_result, Address(scan_tmp, itableOffsetEntry::interface_offset()));
+  beq(intf_klass, method_result, found_method);
+  bind(search);
+  // Check that the previous entry is non-null. A null entry means that
+  // the receiver class doesn't implement the interface, and wasn't the
+  // same as when the caller was compiled.
+  beqz(method_result, L_no_such_interface, /* is_far */ true);
+  addi(scan_tmp, scan_tmp, scan_step);
+  ld(method_result, Address(scan_tmp, itableOffsetEntry::interface_offset()));
+  bne(intf_klass, method_result, search);
+
+  bind(found_method);
+
+  // Got a hit.
+  if (return_method) {
+    lwu(scan_tmp, Address(scan_tmp, itableOffsetEntry::offset_offset()));
+    add(method_result, recv_klass, scan_tmp);
+    ld(method_result, Address(method_result));
+  }
+}
+
+void MacroAssembler::lookup_virtual_method(Register recv_klass,
+                                           RegisterOrConstant vtable_index,
+                                           Register method_result) {
+  const ByteSize base = Klass::vtable_start_offset();
+  assert(vtableEntry::size() * wordSize == 8,
+         "adjust the scaling in the code below");
+  int vtable_offset_in_bytes = in_bytes(base + vtableEntry::method_offset());
+
+  if (vtable_index.is_register()) {
+    shadd(method_result, vtable_index.as_register(), recv_klass, method_result, LogBytesPerWord);
+    ld(method_result, Address(method_result, vtable_offset_in_bytes));
+  } else {
+    vtable_offset_in_bytes += vtable_index.as_constant() * wordSize;
+    ld(method_result, form_address(method_result, recv_klass, vtable_offset_in_bytes));
+  }
+}
+
+void MacroAssembler::tlab_allocate(Register obj,
+                                   Register var_size_in_bytes,
+                                   int con_size_in_bytes,
+                                   Register tmp1,
+                                   Register tmp2,
+                                   Label& slow_case,
+                                   bool is_far) {
+  BarrierSetAssembler *bs = BarrierSet::barrier_set()->barrier_set_assembler();
+  bs->tlab_allocate(this, obj, var_size_in_bytes, con_size_in_bytes, tmp1, tmp2, slow_case);
+}
+
+
+void MacroAssembler::load_byte_map_base(Register reg) {
+  CardTable::CardValue* byte_map_base =
+    ((CardTableBarrierSet*)(BarrierSet::barrier_set()))->card_table()->byte_map_base();
+  li(reg, (int64_t)(uintptr_t)byte_map_base);
+}
+
+// ---- inline cache check, stack banging, calls ------------------------------------------
+
+// Two loads, beq + its delay slot, then far_jump (li48 $at; jr; nop).
+int MacroAssembler::ic_check_size() {
+  return MacroAssembler::instruction_size * (2 + 2 + 6 + (UseCompactObjectHeaders ? 1 : 0));
+}
+
+int MacroAssembler::ic_check(int end_alignment) {
+  Register receiver = j_rarg0;
+  Register data = t0;
+  Register tmp1 = t1;
+  Register tmp2 = t2;
+
+  align(end_alignment, ic_check_size());
+  int uep_offset = offset();
+
+  if (UseCompactObjectHeaders) {
+    load_narrow_klass_compact(tmp1, receiver);
+    lwu(tmp2, Address(data, CompiledICData::speculated_klass_offset()));
+  } else if (UseCompressedClassPointers) {
+    lwu(tmp1, Address(receiver, oopDesc::klass_offset_in_bytes()));
+    lwu(tmp2, Address(data, CompiledICData::speculated_klass_offset()));
+  } else {
+    ld(tmp1, Address(receiver, oopDesc::klass_offset_in_bytes()));
+    ld(tmp2, Address(data, CompiledICData::speculated_klass_offset()));
+  }
+
+  Label ic_hit;
+  beq(tmp1, tmp2, ic_hit);
+  far_jump(SharedRuntime::get_ic_miss_stub());
+  bind(ic_hit);
+
+  assert(offset() - uep_offset == ic_check_size(), "ic_check_size is wrong");
+  assert((offset() % end_alignment) == 0, "Misaligned verified entry point.");
+  return uep_offset;
+}
+
+void MacroAssembler::bang_stack_size(Register size, Register tmp) {
+  assert_different_registers(tmp, size, t0);
+  mv(t0, (int)os::vm_page_size());
+  Label loop;
+  bind(loop);
+  sub(tmp, sp, t0);
+  subw(size, size, t0);
+  sd(size, Address(tmp));
+  bgtz(size, loop);
+
+  for (int i = 0; i < (int)(StackOverflow::stack_shadow_zone_size() / (int)os::vm_page_size()) - 1; i++) {
+    sub(tmp, tmp, (int)os::vm_page_size());
+    sd(size, Address(tmp, 0));
+  }
+}
+
+address MacroAssembler::reloc_call(Address entry, Register tmp) {
+  address call_pc = pc();
+  relocate(entry.rspec());
+  li48(rcall, (int64_t)(uintptr_t)entry.target());
+  jalr(rcall);
+  return call_pc;
+}
+
+void MacroAssembler::post_call_nop() {
+  if (!Continuations::enabled()) {
+    return;
+  }
+  Unimplemented();
+}
+
+// ---- native wrapper argument moves (riscv's, with N64's register-to-stack cases) -----
+
+// A stack slot of the caller (incoming, fp-relative) or of this frame's outgoing area.
+static int reg2offset_in(VMReg r) {
+  return r->reg2stack() * VMRegImpl::stack_slot_size;
+}
+static int reg2offset_out(VMReg r) {
+  return (r->reg2stack() + SharedRuntime::out_preserve_stack_slots()) * VMRegImpl::stack_slot_size;
+}
+
+// An int: in a Java stack slot it is bytes 0-3 (lw reads it); in a C stack slot it is the
+// whole slot, sign-extended (N64).
+void MacroAssembler::move32_64(VMRegPair src, VMRegPair dst, Register tmp) {
+  if (src.first()->is_stack()) {
+    if (dst.first()->is_stack()) {
+      lw(tmp, Address(fp, reg2offset_in(src.first())));
+      sd(tmp, Address(sp, reg2offset_out(dst.first())));
+    } else {
+      lw(dst.first()->as_Register(), Address(fp, reg2offset_in(src.first())));
+    }
+  } else if (dst.first()->is_stack()) {
+    sext(tmp, src.first()->as_Register(), 32);
+    sd(tmp, Address(sp, reg2offset_out(dst.first())));
+  } else {
+    sext(dst.first()->as_Register(), src.first()->as_Register(), 32);
+  }
+}
+
+// A float: bytes 0-3 of a stack slot on both sides (GCC pads N64 stack floats upward).
+void MacroAssembler::float_move(VMRegPair src, VMRegPair dst, Register tmp) {
+  if (src.first()->is_stack()) {
+    if (dst.first()->is_stack()) {
+      lw(tmp, Address(fp, reg2offset_in(src.first())));
+      sw(tmp, Address(sp, reg2offset_out(dst.first())));
+    } else {
+      flw(dst.first()->as_FloatRegister(), Address(fp, reg2offset_in(src.first())));
+    }
+  } else if (dst.first()->is_stack()) {
+    fsw(src.first()->as_FloatRegister(), Address(sp, reg2offset_out(dst.first())));
+  } else if (src.first() != dst.first()) {
+    fmv_s(dst.first()->as_FloatRegister(), src.first()->as_FloatRegister());
+  }
+}
+
+void MacroAssembler::long_move(VMRegPair src, VMRegPair dst, Register tmp) {
+  if (src.first()->is_stack()) {
+    if (dst.first()->is_stack()) {
+      ld(tmp, Address(fp, reg2offset_in(src.first())));
+      sd(tmp, Address(sp, reg2offset_out(dst.first())));
+    } else {
+      ld(dst.first()->as_Register(), Address(fp, reg2offset_in(src.first())));
+    }
+  } else if (dst.first()->is_stack()) {
+    sd(src.first()->as_Register(), Address(sp, reg2offset_out(dst.first())));
+  } else if (dst.first() != src.first()) {
+    mv(dst.first()->as_Register(), src.first()->as_Register());
+  }
+}
+
+void MacroAssembler::double_move(VMRegPair src, VMRegPair dst, Register tmp) {
+  if (src.first()->is_stack()) {
+    if (dst.first()->is_stack()) {
+      ld(tmp, Address(fp, reg2offset_in(src.first())));
+      sd(tmp, Address(sp, reg2offset_out(dst.first())));
+    } else {
+      fld(dst.first()->as_FloatRegister(), Address(fp, reg2offset_in(src.first())));
+    }
+  } else if (dst.first()->is_stack()) {
+    fsd(src.first()->as_FloatRegister(), Address(sp, reg2offset_out(dst.first())));
+  } else if (src.first() != dst.first()) {
+    fmv_d(dst.first()->as_FloatRegister(), src.first()->as_FloatRegister());
+  }
+}
+
+// An oop argument becomes a handle: the address of a stack slot holding it, or null.
+void MacroAssembler::object_move(OopMap* map, int oop_handle_offset, int framesize_in_slots,
+                                 VMRegPair src, VMRegPair dst, bool is_receiver, int* receiver_offset) {
+  assert_cond(map != nullptr && receiver_offset != nullptr);
+  Register rHandle = dst.first()->is_stack() ? t1 : dst.first()->as_Register();
+
+  if (src.first()->is_stack()) {
+    // Oop is already on the stack as an argument
+    int offset_in_older_frame = src.first()->reg2stack() + SharedRuntime::out_preserve_stack_slots();
+    map->set_oop(VMRegImpl::stack2reg(offset_in_older_frame + framesize_in_slots));
+    if (is_receiver) {
+      *receiver_offset = (offset_in_older_frame + framesize_in_slots) * VMRegImpl::stack_slot_size;
+    }
+    ld(t0, Address(fp, reg2offset_in(src.first())));
+    la(rHandle, Address(fp, reg2offset_in(src.first())));
+    movz(rHandle, zr, t0);   // null oop -> null handle
+  } else {
+    // Oop is in a register: save it in the oop handle area
+    const Register rOop = src.first()->as_Register();
+    int oop_slot = -1;
+    const Register jregs[] = { j_rarg0, j_rarg1, j_rarg2, j_rarg3, j_rarg4, j_rarg5, j_rarg6, j_rarg7 };
+    for (int k = 0; k < 8; k++) {
+      if (rOop == jregs[k]) oop_slot = k;
+    }
+    assert(oop_slot >= 0, "wrong register");
+    oop_slot = oop_slot * VMRegImpl::slots_per_word + oop_handle_offset;
+    int offset = oop_slot * VMRegImpl::stack_slot_size;
+
+    map->set_oop(VMRegImpl::stack2reg(oop_slot));
+    sd(rOop, Address(sp, offset));
+    if (is_receiver) {
+      *receiver_offset = offset;
+    }
+    // rHandle may be rOop: test rOop first, into t0
+    mv(t0, rOop);
+    la(rHandle, Address(sp, offset));
+    movz(rHandle, zr, t0);
+  }
+
+  // If arg is on the stack then place it, otherwise it is already in the correct reg.
+  if (dst.first()->is_stack()) {
+    sd(rHandle, Address(sp, reg2offset_out(dst.first())));
+  }
+}
+
 // ---- debugging ------------------------------------------------------------------------------
 
 // break 1, then the message's address as an aligned doubleword (the signal handler reads
@@ -1219,8 +1872,6 @@ void MacroAssembler::debug64(char* msg, int64_t pc, int64_t regs[]) {
   fatal("DEBUG MESSAGE: %s", msg);
 }
 
-int MacroAssembler::ic_check_size() { Unimplemented(); return 0; }
-int MacroAssembler::ic_check(int end_alignment) { Unimplemented(); return 0; }
 
 SkipIfEqual::SkipIfEqual(MacroAssembler* masm, const bool* flag_addr, bool value) {
   _masm = masm;

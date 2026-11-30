@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 1997, 2025, Oracle and/or its affiliates. All rights reserved.
- * Copyright (c) 2026, MIPS port contributors. All rights reserved.
+ * Copyright (c) 2018, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2023, Huawei Technologies Co., Ltd. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -22,6 +22,7 @@
  * questions.
  *
  */
+
 #ifndef CPU_MIPS_GC_SHARED_BARRIERSETASSEMBLER_MIPS_HPP
 #define CPU_MIPS_GC_SHARED_BARRIERSETASSEMBLER_MIPS_HPP
 
@@ -31,21 +32,17 @@
 #include "memory/allocation.hpp"
 #include "oops/access.hpp"
 #ifdef COMPILER2
-#include "code/vmreg.hpp"
 #include "opto/optoreg.hpp"
 
+class BarrierStubC2;
 class Node;
 #endif // COMPILER2
 
-// Bring-up scope (JIT-SCOPE.md phase 5): only the GCs that need no barrier
-// code of their own -- Serial, Parallel, Epsilon -- are built for the
-// non-zero variants (tools/configure-jdk.sh), so this is the base class plus
-// the card-table post barrier. Compressed oops are off in milestone 1
-// (FRAME-DESIGN.md 2.4); the oop paths assert that rather than half-support
-// it. nmethod entry barriers belong with C1 (milestone 2).
-//
-// Floating-point values travel in f8, the psABI FP argument/return register,
-// which is also the interpreter's FP top-of-stack register.
+enum class NMethodPatchingType {
+  stw_instruction_and_data_patch,
+  conc_instruction_and_data_patch,
+  conc_data_patch
+};
 
 class BarrierSetAssembler: public CHeapObj<mtGC> {
 public:
@@ -53,6 +50,26 @@ public:
                                   Register src, Register dst, Register count, RegSet saved_regs) {}
   virtual void arraycopy_epilogue(MacroAssembler* masm, DecoratorSet decorators, bool is_oop,
                                   Register start, Register count, Register tmp, RegSet saved_regs) {}
+
+  virtual void copy_load_at(MacroAssembler* masm,
+                            DecoratorSet decorators,
+                            BasicType type,
+                            size_t bytes,
+                            Register dst,
+                            Address src,
+                            Register tmp);
+
+  virtual void copy_store_at(MacroAssembler* masm,
+                             DecoratorSet decorators,
+                             BasicType type,
+                             size_t bytes,
+                             Address dst,
+                             Register src,
+                             Register tmp1,
+                             Register tmp2,
+                             Register tmp3);
+
+  virtual bool supports_rvv_arraycopy() { return true; }
 
   virtual void load_at(MacroAssembler* masm, DecoratorSet decorators, BasicType type,
                        Register dst, Address src, Register tmp1, Register tmp2);
@@ -73,12 +90,52 @@ public:
 
   virtual void barrier_stubs_init() {}
 
-  virtual void nmethod_entry_barrier(MacroAssembler* masm);
+  virtual NMethodPatchingType nmethod_patching_type() { return NMethodPatchingType::stw_instruction_and_data_patch; }
+
+  virtual void nmethod_entry_barrier(MacroAssembler* masm, Label* slow_path, Label* continuation, Label* guard);
   virtual void c2i_entry_barrier(MacroAssembler* masm);
 
+  virtual void check_oop(MacroAssembler* masm, Register obj, Register tmp1, Register tmp2, Label& error);
+
+  virtual bool supports_instruction_patching() {
+    NMethodPatchingType patching_type = nmethod_patching_type();
+    return patching_type == NMethodPatchingType::conc_instruction_and_data_patch ||
+            patching_type == NMethodPatchingType::stw_instruction_and_data_patch;
+  }
+
+  static address patching_epoch_addr();
+  static void clear_patching_epoch();
+  static void increment_patching_epoch();
+
 #ifdef COMPILER2
-  OptoReg::Name refine_register(const Node* node, OptoReg::Name opto_reg) const;
+  OptoReg::Name refine_register(const Node* node,
+                                OptoReg::Name opto_reg);
 #endif // COMPILER2
 };
+
+#ifdef COMPILER2
+
+// This class saves and restores the registers that need to be preserved across
+// the runtime call represented by a given C2 barrier stub. Use as follows:
+// {
+//   SaveLiveRegisters save(masm, stub);
+//   ..
+//   __ jalr(...);
+//   ..
+// }
+class SaveLiveRegisters {
+private:
+  MacroAssembler* const _masm;
+  RegSet                _gp_regs;
+  FloatRegSet           _fp_regs;
+  VectorRegSet          _vp_regs;
+
+public:
+  void initialize(BarrierStubC2* stub);
+  SaveLiveRegisters(MacroAssembler* masm, BarrierStubC2* stub);
+  ~SaveLiveRegisters();
+};
+
+#endif // COMPILER2
 
 #endif // CPU_MIPS_GC_SHARED_BARRIERSETASSEMBLER_MIPS_HPP

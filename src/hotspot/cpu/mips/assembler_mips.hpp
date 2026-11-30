@@ -142,6 +142,7 @@ class Address {
   Register base()   const { assert(_mode == base_plus_offset, "wrong mode"); return _base; }
   int64_t  offset() const { assert(_mode == base_plus_offset, "wrong mode"); return _offset; }
   address  target() const { assert(_mode == literal, "wrong mode"); return _target; }
+  bool uses(Register reg) const { return _mode == base_plus_offset && _base == reg; }
   enum mode getMode() const { return _mode; }
   const RelocationHolder& rspec() const { return _rspec; }
 

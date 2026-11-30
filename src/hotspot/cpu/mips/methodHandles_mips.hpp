@@ -1,7 +1,6 @@
 /*
  * Copyright (c) 2010, 2022, Oracle and/or its affiliates. All rights reserved.
  * Copyright (c) 2020, 2021, Huawei Technologies Co., Ltd. All rights reserved.
- * Copyright (c) 2026, MIPS port contributors. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,11 +27,8 @@
 // These definitions are inlined into class MethodHandles.
 
 // Adapters
-//
-// riscv's figure doubled: every branch carries a delay-slot nop and constants take
-// more instructions (li48).
 enum /* platform_dependent_constants */ {
-  adapter_code_size = 2 * (32000 DEBUG_ONLY(+ 120000))
+  adapter_code_size = 32000 DEBUG_ONLY(+ 120000)
 };
 
 public:
