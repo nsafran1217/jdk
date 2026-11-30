@@ -924,7 +924,9 @@ void os::run_periodic_checks(outputStream* st) {
   print_handlers |= check_signal_handler(SIGILL);
   print_handlers |= check_signal_handler(SIGFPE);
   print_handlers |= check_signal_handler(SIGBUS);
-  PPC64_ONLY(print_handlers |= check_signal_handler(SIGTRAP);)
+#if defined(PPC64) || defined(MIPS64)   // MIPS64: "break" traps (stop, not entrant, deopt)
+  print_handlers |= check_signal_handler(SIGTRAP);
+#endif
 
   // ReduceSignalUsage allows the user to override these handlers
   // see comments at the very top and jvm_md.h
@@ -1322,7 +1324,9 @@ static void install_signal_handlers() {
   set_signal_handler(SIGBUS);
   set_signal_handler(SIGILL);
   set_signal_handler(SIGFPE);
-  PPC64_ONLY(set_signal_handler(SIGTRAP);)
+#if defined(PPC64) || defined(MIPS64)   // MIPS64: "break" traps (stop, not entrant, deopt)
+  set_signal_handler(SIGTRAP);
+#endif
   set_signal_handler(SIGXFSZ);
   if (!ReduceSignalUsage) {
     // Install BREAK_SIGNAL's handler in early initialization phase, in

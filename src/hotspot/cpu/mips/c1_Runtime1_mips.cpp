@@ -914,14 +914,16 @@ OopMapSet* Runtime1::generate_code_for(C1StubId id, StubAssembler* sasm) {
 
     case C1StubId::is_instance_of_id:
       {
-        // Mirror: v0
-        // Object: a1
+        // Called as a C leaf (LIRGenerator::do_isInstance): on riscv c_rarg0 is also the
+        // result register, here it is $a0.
+        // Mirror: c_rarg0 (a0)
+        // Object: c_rarg1 (a1)
         // Temps: a3, a4, a5, a6, a7
         // Result: v0
 
         // Get the Klass* into a6
         Register klass = a6, obj = a1, result = v0;
-        __ ld(klass, Address(v0, java_lang_Class::klass_offset()));
+        __ ld(klass, Address(c_rarg0, java_lang_Class::klass_offset()));
 
         Label fail, is_secondary, success;
 
