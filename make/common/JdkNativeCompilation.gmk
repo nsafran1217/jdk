@@ -225,6 +225,8 @@ define AddJdkLibrary
   endif
 endef
 
+IRIX_COMPAT_DIR := $(TOPDIR)/src/java.base/irix/native/libirixcompat
+
 GLOBAL_VERSION_INFO_RESOURCE := $(TOPDIR)/src/java.base/windows/native/common/version.rc
 
 # \xA9 is the copyright symbol in ANSI encoding (Windows-1252), which rc.exe
@@ -452,6 +454,18 @@ define SetupJdkNativeCompilationBody
   # APPEND_LDFLAGS, if it exists, must be set after the origin flags
   # This is a workaround to keep existing behavior
   $1_LDFLAGS += $$($1_APPEND_LDFLAGS)
+
+  ifeq ($(call isTargetOs, irix), true)
+    # The IRIX libc compatibility layer (printf with C99 modifiers, strnlen, setenv,
+    # dladdr, ...): irix_compat.h is force-included everywhere, and every binary gets its
+    # own (weak, hidden) copy of irix_compat.c.
+    # (An empty CXXFLAGS means "use CFLAGS for C++ too": keep it empty.)
+    $1_EXTRA_FILES += $(IRIX_COMPAT_DIR)/irix_compat.c
+    $1_CFLAGS += -include $(IRIX_COMPAT_DIR)/irix_compat.h
+    ifneq ($$($1_CXXFLAGS), )
+      $1_CXXFLAGS += -include $(IRIX_COMPAT_DIR)/irix_compat.h
+    endif
+  endif
 
   # Since we reuse the rule name ($1), all our arguments will pass through.
   # We lose in transparency, but gain in brevity in this call...

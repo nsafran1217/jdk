@@ -34,7 +34,15 @@
 #
 AC_DEFUN([FLAGS_SETUP_SHARED_LIBS],
 [
-  if test "x$TOOLCHAIN_TYPE" = xgcc; then
+  if test "x$TOOLCHAIN_TYPE" = xgcc && test "x$OPENJDK_TARGET_OS" = xirix; then
+    # IRIX rld has no $ORIGIN (it tries the literal path). JDK libraries find each other
+    # by soname once the launcher has dlopen'ed libjvm/libjava by absolute path.
+    SHARED_LIBRARY_FLAGS='-shared'
+    SET_EXECUTABLE_ORIGIN=''
+    SET_SHARED_LIBRARY_ORIGIN=''
+    SET_SHARED_LIBRARY_NAME='-Wl,-soname=[$]1'
+
+  elif test "x$TOOLCHAIN_TYPE" = xgcc; then
     # Default works for linux, might work on other platforms as well.
     SHARED_LIBRARY_FLAGS='-shared'
     # --disable-new-dtags forces use of RPATH instead of RUNPATH for rpaths.
@@ -125,6 +133,11 @@ AC_DEFUN([FLAGS_SETUP_DEBUG_SYMBOLS],
     fi
 
     CFLAGS_DEBUG_SYMBOLS="-g -gdwarf-4"
+    if test "x$OPENJDK_TARGET_OS" = xirix; then
+      # binutils 2.20 (the IRIX cross ld/addr2line/objdump) reads DWARF 2 and 3 only.
+      # Line tables and symbols are enough, and keep libjvm small enough for NFS.
+      CFLAGS_DEBUG_SYMBOLS="-g1 -gdwarf-3"
+    fi
     ASFLAGS_DEBUG_SYMBOLS="-g"
   elif test "x$TOOLCHAIN_TYPE" = xclang; then
     if test "x$ALLOW_ABSOLUTE_PATHS_IN_OUTPUT" = "xfalse"; then
@@ -460,6 +473,10 @@ AC_DEFUN([FLAGS_SETUP_CFLAGS_HELPER],
     CFLAGS_OS_DEF_JDK="-D_LARGE_FILES"
   elif test "x$OPENJDK_TARGET_OS" = xbsd; then
     CFLAGS_OS_DEF_JDK="-D_ALLBSD_SOURCE"
+  elif test "x$OPENJDK_TARGET_OS" = xirix; then
+    # Never _XOPEN_SOURCE/_POSIX_C_SOURCE: they turn off _SGIAPI (madvise, sa_sigaction, ...).
+    CFLAGS_OS_DEF_JVM="-DIRIX -D_SGI_SOURCE -D_SGI_MP_SOURCE -D_SGI_REENTRANT_FUNCTIONS"
+    CFLAGS_OS_DEF_JDK="-D_SGI_SOURCE -D_SGI_MP_SOURCE -D_SGI_REENTRANT_FUNCTIONS -D_REENTRANT"
   elif test "x$OPENJDK_TARGET_OS" = xwindows; then
     CFLAGS_OS_DEF_JVM="-D_WINDOWS -DWIN32 -D_JNI_IMPLEMENTATION_"
   fi
@@ -504,7 +521,9 @@ AC_DEFUN([FLAGS_SETUP_CFLAGS_HELPER],
 
   #### TOOLCHAIN DEFINES
 
-  if test "x$TOOLCHAIN_TYPE" = xgcc; then
+  if test "x$TOOLCHAIN_TYPE" = xgcc && test "x$OPENJDK_TARGET_OS" = xirix; then
+    ALWAYS_DEFINES_JVM="-D_REENTRANT"
+  elif test "x$TOOLCHAIN_TYPE" = xgcc; then
     ALWAYS_DEFINES_JVM="-D_GNU_SOURCE -D_REENTRANT"
   elif test "x$TOOLCHAIN_TYPE" = xclang; then
     ALWAYS_DEFINES_JVM="-D_GNU_SOURCE"
@@ -528,8 +547,13 @@ AC_DEFUN([FLAGS_SETUP_CFLAGS_HELPER],
   fi
 
   if test "x$TOOLCHAIN_TYPE" = xgcc; then
-    TOOLCHAIN_CFLAGS_JVM="$TOOLCHAIN_CFLAGS_JVM -fstack-protector"
-    TOOLCHAIN_CFLAGS_JDK="-fvisibility=hidden -pipe -fstack-protector"
+    if test "x$OPENJDK_TARGET_OS" = xirix; then
+      # IRIX libc has no __stack_chk_fail/__stack_chk_guard.
+      TOOLCHAIN_CFLAGS_JDK="-fvisibility=hidden -pipe"
+    else
+      TOOLCHAIN_CFLAGS_JVM="$TOOLCHAIN_CFLAGS_JVM -fstack-protector"
+      TOOLCHAIN_CFLAGS_JDK="-fvisibility=hidden -pipe -fstack-protector"
+    fi
     # reduce lib size on linux in link step, this needs also special compile flags
     # do this on s390x also for libjvm (where serviceability agent is not supported)
     if test "x$ENABLE_LINKTIME_GC" = xtrue; then
@@ -588,7 +612,10 @@ AC_DEFUN([FLAGS_SETUP_CFLAGS_HELPER],
   TOOLCHAIN_CFLAGS_JDK="$TOOLCHAIN_CFLAGS_JDK $CHARSET_CFLAGS"
 
   # CFLAGS C language level for JDK sources (hotspot only uses C++)
-  if test "x$TOOLCHAIN_TYPE" = xgcc || test "x$TOOLCHAIN_TYPE" = xclang; then
+  if test "x$OPENJDK_TARGET_OS" = xirix; then
+    # gnu11, not c11: GCC's fixed IRIX headers hide declarations under __STRICT_ANSI__.
+    LANGSTD_CFLAGS="-std=gnu11"
+  elif test "x$TOOLCHAIN_TYPE" = xgcc || test "x$TOOLCHAIN_TYPE" = xclang; then
     LANGSTD_CFLAGS="-std=c11"
   elif test "x$TOOLCHAIN_TYPE" = xmicrosoft; then
     LANGSTD_CFLAGS="-std:c11"
@@ -648,7 +675,13 @@ AC_DEFUN([FLAGS_SETUP_CFLAGS_HELPER],
     PICFLAG=""
   fi
 
-  if test "x$TOOLCHAIN_TYPE" = xclang && test "x$OPENJDK_TARGET_OS" = xaix; then
+  if test "x$OPENJDK_TARGET_OS" = xirix; then
+    # IRIX executables are not PIE (rld loads them at their link address). libjvm has far
+    # more than the 8K GOT entries that 16-bit offsets reach, and IRIX rld has no multi-GOT:
+    # -mxgot (32-bit GOT offsets).
+    PIEFLAG=""
+    JVM_PICFLAG="-fPIC -mxgot"
+  elif test "x$TOOLCHAIN_TYPE" = xclang && test "x$OPENJDK_TARGET_OS" = xaix; then
     JVM_PICFLAG="-fpic -mcmodel=large"
   else
     JVM_PICFLAG="$PICFLAG"

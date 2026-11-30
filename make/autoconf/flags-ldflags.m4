@@ -51,6 +51,12 @@ AC_DEFUN([FLAGS_SETUP_LDFLAGS_HELPER],
     # add -z,now ("full relro" - more of the Global Offset Table GOT is marked read only)
     # add --no-as-needed to disable default --as-needed link flag on some GCC toolchains
     BASIC_LDFLAGS="-Wl,-z,defs -Wl,-z,relro -Wl,-z,now -Wl,--no-as-needed -Wl,--exclude-libs,ALL"
+    if test "x$OPENJDK_TARGET_OS" = xirix; then
+      # No relro/now for IRIX rld. -static-libgcc: GCC links libgcc_s.so.1 by default, and
+      # IRIX doesn't have it (tools/gate/FINDINGS.md). -lc: GCC's IRIX specs don't add libc
+      # to -shared links (the position doesn't matter for a DSO).
+      BASIC_LDFLAGS="-Wl,-z,defs -Wl,--no-as-needed -Wl,--exclude-libs,ALL -static-libgcc -lc"
+    fi
     # Linux : remove unused code+data in link step
     if test "x$ENABLE_LINKTIME_GC" = xtrue; then
       if test "x$OPENJDK_TARGET_CPU" = xs390x; then
@@ -124,7 +130,7 @@ AC_DEFUN([FLAGS_SETUP_LDFLAGS_HELPER],
   if test "x$TOOLCHAIN_TYPE" = xgcc; then
     # Enabling pie on 32 bit builds prevents the JVM from allocating a continuous
     # java heap.
-    if test "x$OPENJDK_TARGET_CPU_BITS" != "x32"; then
+    if test "x$OPENJDK_TARGET_CPU_BITS" != "x32" && test "x$OPENJDK_TARGET_OS" != xirix; then
       EXECUTABLE_LDFLAGS="$EXECUTABLE_LDFLAGS -pie"
     fi
   fi
