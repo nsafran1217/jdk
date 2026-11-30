@@ -98,7 +98,8 @@ AC_DEFUN([PLATFORM_EXTRACT_VARS_FROM_CPU],
       ;;
     mips64)
       VAR_CPU=mips64
-      VAR_CPU_ARCH=mips64
+      # One HotSpot cpu/mips for 32- and 64-bit MIPS, as cpu/ppc serves ppc64.
+      VAR_CPU_ARCH=mips
       VAR_CPU_BITS=64
       VAR_CPU_ENDIAN=big
       ;;
