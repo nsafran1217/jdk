@@ -90,6 +90,9 @@ void VM_Version::initialize() {
     FLAG_SET_DEFAULT(UseVectorizedMismatchIntrinsic, false);
   }
 
+  // Only the linear secondary-supers scan is ported (macroAssembler_mips.cpp).
+  FLAG_SET_DEFAULT(UseSecondarySupersTable, false);
+
   // pref exists but no stub uses it yet.
   FLAG_SET_DEFAULT(AllocatePrefetchDistance, 0);
 }

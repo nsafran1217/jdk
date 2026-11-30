@@ -149,9 +149,26 @@ class Address {
   int32_t disp16() const;
 };
 
+// An absolute address with a relocation, for the MacroAssembler to materialize (riscv's).
+class RuntimeAddress: public Address {
+ public:
+  RuntimeAddress(address target) : Address(target, runtime_call_Relocation::spec()) {}
+};
+
+class ExternalAddress: public Address {
+ public:
+  ExternalAddress(address target)
+    : Address(target, target == nullptr ? RelocationHolder::none : external_word_Relocation::spec_for_immediate()) {}
+};
+
 class Assembler : public AbstractAssembler {
  public:
   enum { instruction_size = 4 };
+
+  // riscv's operand sizes and orderings for atomics (code ported from riscv uses them);
+  // on MIPS every ordering is a full sync.
+  enum operand_size { int8, int16, int32, uint32, int64 };
+  enum Aqrl { relaxed = 0b00, rl = 0b01, aq = 0b10, aqrl = 0b11 };
 
   Assembler(CodeBuffer* code) : AbstractAssembler(code) {}
 

@@ -333,6 +333,68 @@ class MacroAssembler : public Assembler {
   void load_unsigned_short(Register rd, const Address& a) { lhu(rd, a); }
   void load_signed_short(Register rd, const Address& a)   { lh(rd, a); }
 
+  // riscv's far-branch flag: MIPS conditional branches reach +/-128K, ample for the code
+  // these are used in (checked by Assembler::branch_offset).
+  void beqz(Register r, Label& L, bool is_far) { beqz(r, L); }
+  void bnez(Register r, Label& L, bool is_far) { bnez(r, L); }
+  void beq(Register a, Register b, Label& L, bool is_far)  { beq(a, b, L); }
+  void bne(Register a, Register b, Label& L, bool is_far)  { bne(a, b, L); }
+  void blt(Register a, Register b, Label& L, bool is_far)  { blt(a, b, L); }
+  void bge(Register a, Register b, Label& L, bool is_far)  { bge(a, b, L); }
+  void bltu(Register a, Register b, Label& L, bool is_far) { bltu(a, b, L); }
+  void bgeu(Register a, Register b, Label& L, bool is_far) { bgeu(a, b, L); }
+  void bgt(Register a, Register b, Label& L, bool is_far)  { bgt(a, b, L); }
+  void ble(Register a, Register b, Label& L, bool is_far)  { ble(a, b, L); }
+  void bgtu(Register a, Register b, Label& L, bool is_far) { bgtu(a, b, L); }
+  void bleu(Register a, Register b, Label& L, bool is_far) { bleu(a, b, L); }
+  void j(Label& L, bool is_far) { b(L); }
+  using Assembler::beq; using Assembler::bne;
+
+  // Immediate forms of the register ALU names
+  void add(Register rd, Register rs, int64_t imm)  { add_imm(rd, rs, imm); }
+  void sub(Register rd, Register rs, int64_t imm)  { add_imm(rd, rs, -imm); }
+  void addw(Register rd, Register rs, int64_t imm) { addw_imm(rd, rs, imm); }
+  void subw(Register rd, Register rs, int64_t imm) { addw_imm(rd, rs, -imm); }
+
+  // Native-order (big-endian) loads of possibly misaligned values, a byte at a time.
+  void load_short_misaligned(Register dst, Address src, Register tmp, bool is_signed, int granularity = 1);
+  void load_int_misaligned(Register dst, Address src, Register tmp, bool is_signed, int granularity = 1);
+
+  void safepoint_poll(Label& slow_path, bool at_return, bool acquire, bool in_nmethod, Register tmp_reg = t0);
+  Address argument_address(RegisterOrConstant arg_slot, int extra_slot_offset = 0);
+  void orptr(Address adr, RegisterOrConstant src, Register tmp1 = t0, Register tmp2 = t1);
+  void incrementw(const Address dst, int32_t value = 1, Register tmp1 = t0, Register tmp2 = t1);
+  void inc_held_monitor_count(Register tmp);
+  void dec_held_monitor_count(Register tmp);
+  void push_cont_fastpath(Register java_thread = xthread);
+  void pop_cont_fastpath(Register java_thread = xthread);
+  virtual void _call_Unimplemented(address call_site) {
+    li48(t1, (int64_t)(uintptr_t)call_site);
+    stop("call_Unimplemented");
+  }
+
+  // riscv's cmpxchg: result = the value found at addr (or, result_as_bool, whether the
+  // store happened). Clobbers $at and $t9.
+  void cmpxchg(Register addr, Register expected, Register new_val,
+               Assembler::operand_size size, Assembler::Aqrl acquire, Assembler::Aqrl release,
+               Register result, bool result_as_bool = false);
+  void cmpxchgptr(Register oldv, Register newv, Register addr, Register tmp, Label& succeed, Label* fail);
+  void cmpxchg_obj_header(Register oldv, Register newv, Register obj, Register tmp, Label& succeed, Label* fail);
+
+  void check_klass_subtype(Register sub_klass, Register super_klass, Register tmp_reg, Label& L_success);
+  void check_klass_subtype_fast_path(Register sub_klass, Register super_klass, Register tmp_reg,
+                                     Label* L_success, Label* L_failure, Label* L_slow_path,
+                                     Register super_check_offset = noreg);
+  void check_klass_subtype_slow_path(Register sub_klass, Register super_klass, Register tmp1_reg,
+                                     Register tmp2_reg, Label* L_success, Label* L_failure,
+                                     bool set_cond_codes = false);
+  void check_klass_subtype_slow_path_linear(Register sub_klass, Register super_klass, Register tmp1_reg,
+                                            Register tmp2_reg, Label* L_success, Label* L_failure,
+                                            bool set_cond_codes = false);
+  void repne_scan(Register addr, Register value, Register count, Register tmp);
+  void lightweight_lock(Register basic_lock, Register obj, Register tmp1, Register tmp2, Register tmp3, Label& slow);
+  void lightweight_unlock(Register obj, Register tmp1, Register tmp2, Register tmp3, Label& slow);
+
   // Branch and jump forms
   void j(address dest)   { far_jump(dest); }
   void jr(Register rs)   { Assembler::jr(rs); }
