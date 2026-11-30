@@ -23,6 +23,9 @@
 #include <dlfcn.h>
 #include <rld_interface.h>
 #include <sys/sysmp.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
 
 #define COMPAT __attribute__((weak, visibility("hidden")))
 
@@ -221,6 +224,86 @@ COMPAT int irix_posix_memalign(void **res, size_t align, size_t size) {
   if (p == NULL) return ENOMEM;
   *res = p;
   return 0;
+}
+
+COMPAT int irix_strerror_r(int errnum, char *buf, size_t n) {
+  /* IRIX's strerror returns pointers into a constant table. */
+  const char *s = strerror(errnum);
+  if (s == NULL) return EINVAL;
+  if (n == 0) return ERANGE;
+  size_t len = strlen(s);
+  if (len >= n) {
+    memcpy(buf, s, n - 1);
+    buf[n - 1] = '\0';
+    return ERANGE;
+  }
+  memcpy(buf, s, len + 1);
+  return 0;
+}
+
+COMPAT ssize_t irix_getdelim(char **lineptr, size_t *n, int delim, FILE *fp) {
+  if (lineptr == NULL || n == NULL || fp == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (*lineptr == NULL || *n == 0) {
+    *n = 128;
+    *lineptr = (char *)malloc(*n);
+    if (*lineptr == NULL) { errno = ENOMEM; return -1; }
+  }
+  size_t len = 0;
+  for (;;) {
+    int c = getc(fp);
+    if (c == EOF) {
+      if (len == 0) return -1;
+      break;
+    }
+    if (len + 2 > *n) {
+      size_t nn = *n * 2;
+      char *p = (char *)realloc(*lineptr, nn);
+      if (p == NULL) { errno = ENOMEM; return -1; }
+      *lineptr = p;
+      *n = nn;
+    }
+    (*lineptr)[len++] = (char)c;
+    if (c == delim) break;
+  }
+  (*lineptr)[len] = '\0';
+  return (ssize_t)len;
+}
+
+COMPAT ssize_t irix_getline(char **lineptr, size_t *n, FILE *fp) {
+  return irix_getdelim(lineptr, n, '\n', fp);
+}
+
+COMPAT int irix_utimensat(int dirfd, const char *path, const struct timespec *ts, int flags) {
+  if (dirfd != AT_FDCWD && path[0] != '/') { errno = ENOSYS; return -1; }
+  if (flags & AT_SYMLINK_NOFOLLOW) {
+    struct stat st;
+    if (lstat(path, &st) != 0) return -1;
+    if (S_ISLNK(st.st_mode)) { errno = ENOSYS; return -1; }  /* no lutimes */
+  }
+  if (ts == NULL) return utimes(path, NULL);
+  struct timeval tv[2];
+  tv[0].tv_sec = ts[0].tv_sec;
+  tv[0].tv_usec = ts[0].tv_nsec / 1000;
+  tv[1].tv_sec = ts[1].tv_sec;
+  tv[1].tv_usec = ts[1].tv_nsec / 1000;
+  return utimes(path, tv);
+}
+
+COMPAT int irix_futimens(int fd, const struct timespec *ts) {
+  (void)fd; (void)ts;
+  errno = ENOSYS;
+  return -1;
+}
+
+COMPAT int irix_fchmodat(int dirfd, const char *path, mode_t mode, int flags) {
+  if ((dirfd != AT_FDCWD && path[0] != '/') || (flags & AT_SYMLINK_NOFOLLOW)) {
+    errno = ENOSYS;
+    return -1;
+  }
+  return chmod(path, mode);
 }
 
 COMPAT void *irix_rtld_default(void) {

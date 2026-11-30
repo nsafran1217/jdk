@@ -31,6 +31,15 @@
 #include <stddef.h>
 #include <stdarg.h>
 #include <sys/types.h>
+/* glibc pulls these in transitively; the JDK relies on that (INT_MAX, read/close, ...). */
+#include <limits.h>
+#include <stdint.h>         /* GCC's: C99 types (int_fast*_t); IRIX's needs -c99 */
+#include <unistd.h>
+#include <sys/filio.h>      /* FIONREAD */
+/* <sys/socket.h> has "#define sa_len sa_union.sa_generic.sa_len2", which breaks the
+   JDK's local variables of that name. Include it now and drop the macro. */
+#include <sys/socket.h>
+#undef sa_len
 
 #ifdef __cplusplus
 extern "C" {
@@ -80,6 +89,22 @@ float nanf(const char *);
 float copysignf(float, float);
 
 /* Missing from IRIX 6.5 libc. */
+int strerror_r(int, char *, size_t) __asm__("irix_strerror_r");    /* XSI */
+ssize_t getline(char **, size_t *, struct __file_s *) __asm__("irix_getline");
+ssize_t getdelim(char **, size_t *, int, struct __file_s *) __asm__("irix_getdelim");
+
+/* The *at() family: only AT_FDCWD is supported (the JDK finds openat & co. missing at
+   run time and does without SecureDirectoryStream). No futimens: -1/ENOSYS. */
+#ifndef AT_FDCWD
+#define AT_FDCWD            -100
+#define AT_SYMLINK_NOFOLLOW 0x100
+#define AT_REMOVEDIR        0x200
+#endif
+struct timespec;
+int utimensat(int, const char *, const struct timespec *, int) __asm__("irix_utimensat");
+int futimens(int, const struct timespec *) __asm__("irix_futimens");
+int fchmodat(int, const char *, mode_t, int) __asm__("irix_fchmodat");
+
 size_t strnlen(const char *, size_t) __asm__("irix_strnlen");
 char *strndup(const char *, size_t) __asm__("irix_strndup");
 int setenv(const char *, const char *, int) __asm__("irix_setenv");
@@ -123,6 +148,15 @@ void *irix_rtld_default(void);
 #endif
 #ifndef dirfd
 #define dirfd(dirp) ((dirp)->__dd_fd)
+#endif
+#ifndef SUN_LEN
+#define SUN_LEN(su) (sizeof(*(su)) - sizeof((su)->sun_path) + strlen((su)->sun_path))
+#endif
+#ifndef RTLD_NOLOAD
+#define RTLD_NOLOAD 0   /* no "only if already loaded": dlopen loads it */
+#endif
+#ifndef IOV_MAX
+#define IOV_MAX 16      /* _XOPEN_IOV_MAX; IRIX has it only through sysconf */
 #endif
 #ifndef PTHREAD_STACK_MIN
 #define PTHREAD_STACK_MIN (64 * 1024)
@@ -306,6 +340,32 @@ void *irix_rtld_default(void);
 #define SCNXMAX SCNX64
 #define SCNxPTR "lx"
 #define SCNXPTR "lX"
+#endif
+
+/* C99 floating-point classification (IRIX's <math.h> has it only for -c99). For C:
+   libstdc++'s <cmath> provides std:: versions for C++. After <math.h>, which declares
+   isnan() as a function. */
+#if !defined(__cplusplus) && !defined(__ASSEMBLER__)
+#include <math.h>
+#ifndef FP_NAN
+#define FP_NAN       0
+#define FP_INFINITE  1
+#define FP_ZERO      2
+#define FP_SUBNORMAL 3
+#define FP_NORMAL    4
+#endif
+#ifndef fpclassify
+#define fpclassify(x) __builtin_fpclassify(FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO, (x))
+#endif
+#ifndef isinf
+#define isinf(x) __builtin_isinf(x)
+#endif
+#ifndef isfinite
+#define isfinite(x) __builtin_isfinite(x)
+#endif
+#ifndef signbit
+#define signbit(x) __builtin_signbit(x)
+#endif
 #endif
 
 #endif /* IRIX_COMPAT_H */
