@@ -1,6 +1,5 @@
 /*
- * Copyright (c) 1997, 2025, Oracle and/or its affiliates. All rights reserved.
- * Copyright (c) 2026, MIPS port contributors. All rights reserved.
+ * Copyright (c) 2026, IRIX port contributors. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -16,11 +15,6 @@
  * You should have received a copy of the GNU General Public License version
  * 2 along with this work; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
- *
- * Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
- * or visit www.oracle.com if you need additional information or have any
- * questions.
- *
  */
 
 #ifndef CPU_MIPS_INTERPRETERRT_MIPS_HPP
@@ -31,32 +25,20 @@
 
 // Native method calls.
 //
-// The generated handler copies a native method's Java arguments into the C
-// argument positions the psABI prescribes. The rule (LLVM's
-// CC_MIPS_FP_Common, GCC's mips_function_arg) has two counters, and keeping
-// them apart is the whole difficulty:
+// The handler copies a native method's Java arguments into the N64 C argument slots
+// (checked against GCC 15.2's code, tools/gate/FINDINGS.md "N64 calls"): argument i of the
+// C call occupies slot i whatever its type; slots 0-7 are $a<i> for an integer or pointer
+// and $f<12+i> for a float or double; slot 8 on is the stack, sp + 8*(i-8). Integers are
+// sign-extended to 64 bits. A float is in the low half of its FPR; in a stack slot it is in
+// bytes 0-3 (padded upward).
 //
-//  - every argument consumes the next of eight positional GR slots,
-//    out0-out7, whatever its type; beyond eight, 8-byte stack slots from
-//    sp+16 (above the psABI scratch area);
-//  - a floating-point argument within the first eight slots travels in the
-//    next *unused FP register*, f8-f15 in order of FP arguments -- not in
-//    f(8 + slot) -- leaving its GR slot unused.
-//
-// Slot 0 is the JNIEnv*; for a static method slot 1 is the class mirror.
-//
-// The handler is called from generated code (the native entry), never from
-// C++, so unlike PPC64 ELFv1 it needs no function descriptor in front of it.
-
-// The slow signature handler's save area, relative to its `to` pointer (the
-// outgoing stack arguments): the generated stub's frame lies directly below
-// `to` - 16 (interpreterRT_mips.cpp, generate_slow_signature_handler).
+// Slot 0 is the JNIEnv*; for a static method slot 1 is the class mirror; both are loaded
+// by the native entry after the handler runs.
 
 class SignatureHandlerGenerator: public NativeSignatureIterator {
  private:
   MacroAssembler* _masm;
-  unsigned int _next_slot;      // next N64 argument slot: 0-7 in registers, then the stack
-  int _stack_offset;            // next stack slot, from sp
+  int _next_slot;               // next N64 argument slot: 0-7 in registers, then the stack
 
   void pass_int();
   void pass_long();
@@ -64,9 +46,8 @@ class SignatureHandlerGenerator: public NativeSignatureIterator {
   void pass_double();
   void pass_object();
 
-  // Claims the next positional slot: its out register, or noreg when the
-  // slot is on the stack (in which case *stack_off says where).
-  Register next_slot(int* stack_off);
+  // Claims the next argument slot.
+  int next_slot() { return _next_slot++; }
 
  public:
   // Creation

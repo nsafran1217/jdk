@@ -1141,6 +1141,57 @@ void MacroAssembler::incrementw(const Address dst, int32_t value, Register tmp1,
   sw(tmp1, dst);
 }
 
+static const RegSet call_clobbered_gprs =
+  RegSet::of(v0, v1) + RegSet::range(a0, a7) + RegSet::range(t0, t3) + RegSet::of(t8, t9);
+static const int n_call_clobbered_fprs = 24;   // f0-f23
+
+void MacroAssembler::push_call_clobbered_registers_except(RegSet exclude) {
+  push_reg(call_clobbered_gprs - exclude, sp);
+  add_imm(sp, sp, -n_call_clobbered_fprs * wordSize);
+  for (int i = 0; i < n_call_clobbered_fprs; i++) {
+    sdc1(as_FloatRegister(i), Address(sp, i * wordSize));
+  }
+}
+
+void MacroAssembler::pop_call_clobbered_registers_except(RegSet exclude) {
+  for (int i = 0; i < n_call_clobbered_fprs; i++) {
+    ldc1(as_FloatRegister(i), Address(sp, i * wordSize));
+  }
+  add_imm(sp, sp, n_call_clobbered_fprs * wordSize);
+  pop_reg(call_clobbered_gprs - exclude, sp);
+}
+
+static void atomic_add_impl(MacroAssembler* masm, bool wide, Register prev, RegisterOrConstant incr, Register addr) {
+  assert_different_registers(addr, rscratch, rcall);
+  if (incr.is_register()) {
+    assert_different_registers(incr.as_register(), rscratch, rcall);
+  }
+  Label retry;
+  masm->sync();
+  masm->bind(retry);
+  if (wide) masm->lld(rscratch, Address(addr, 0)); else masm->ll(rscratch, Address(addr, 0));
+  if (incr.is_register()) {
+    if (wide) masm->daddu(rcall, rscratch, incr.as_register()); else masm->addu(rcall, rscratch, incr.as_register());
+  } else {
+    assert(Assembler::is_simm16(incr.as_constant()), "small increments only");
+    if (wide) masm->daddiu(rcall, rscratch, incr.as_constant()); else masm->addiu(rcall, rscratch, incr.as_constant());
+  }
+  if (wide) masm->scd(rcall, Address(addr, 0)); else masm->sc(rcall, Address(addr, 0));
+  masm->beq(rcall, zr, retry);
+  masm->sync();
+  if (prev->is_valid()) {
+    masm->mov(prev, rscratch);
+  }
+}
+
+void MacroAssembler::atomic_add(Register prev, RegisterOrConstant incr, Register addr) {
+  atomic_add_impl(this, true, prev, incr, addr);
+}
+
+void MacroAssembler::atomic_addw(Register prev, RegisterOrConstant incr, Register addr) {
+  atomic_add_impl(this, false, prev, incr, addr);
+}
+
 // ---- debugging ------------------------------------------------------------------------------
 
 // break 1, then the message's address as an aligned doubleword (the signal handler reads

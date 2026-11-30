@@ -273,10 +273,11 @@ void InterpreterMacroAssembler::push_ptr(Register r) {
   sd(r, Address(esp, 0));
 }
 
+// Big-endian: an int lives in bytes 0-3 of its 8-byte slot (as JNITypes::put_int and ppc),
+// so the callee's iload (lw at the slot) and the runtime read it back.
 void InterpreterMacroAssembler::push_i(Register r) {
   subi(esp, esp, wordSize);
-  sext(r, r, 32);
-  sd(r, Address(esp, 0));
+  sw(r, Address(esp, 0));
 }
 
 void InterpreterMacroAssembler::push_l(Register r) {

@@ -88,7 +88,7 @@ constexpr Register rsender_sp = t8;
 
 // Exceptions in flight: the oop and the throwing pc (riscv's x10 and x13).
 constexpr Register exception_oop_reg = v0;
-constexpr Register exception_pc_reg  = v1;
+constexpr Register exception_pc_reg  = a3;   // riscv x13 (c_rarg3) too
 
 // The interpreter's top-of-stack cache (TosState): the C return registers.
 constexpr Register      Rtos = v0;

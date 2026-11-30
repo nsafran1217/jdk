@@ -588,16 +588,16 @@ BasicType frame::interpreter_frame_result(oop* oop_result, jvalue* value_result)
       *oop_result = obj;
       break;
     }
-    case T_BOOLEAN : value_result->z = *(jboolean*)tos_addr; break;
-    case T_BYTE    : value_result->b = *(jbyte*)tos_addr; break;
-    case T_CHAR    : value_result->c = *(jchar*)tos_addr; break;
-    case T_SHORT   : value_result->s = *(jshort*)tos_addr; break;
-    case T_INT     : value_result->i = *(jint*)tos_addr; break;
+    // Big-endian: an interpreted frame keeps an int or float in bytes 0-3 of its slot (push_i,
+    // push_f, as JNITypes); a native method's result is pushed as the whole 64-bit $v0 or
+    // $f0 (generate_native_entry), whose narrow value is the low half, bytes 4-7.
+    case T_BOOLEAN : value_result->z = (jboolean)(method->is_native() ? *(jlong*)tos_addr : *(jint*)tos_addr); break;
+    case T_BYTE    : value_result->b = (jbyte)   (method->is_native() ? *(jlong*)tos_addr : *(jint*)tos_addr); break;
+    case T_CHAR    : value_result->c = (jchar)   (method->is_native() ? *(jlong*)tos_addr : *(jint*)tos_addr); break;
+    case T_SHORT   : value_result->s = (jshort)  (method->is_native() ? *(jlong*)tos_addr : *(jint*)tos_addr); break;
+    case T_INT     : value_result->i = (jint)    (method->is_native() ? *(jlong*)tos_addr : *(jint*)tos_addr); break;
     case T_LONG    : value_result->j = *(jlong*)tos_addr; break;
-    case T_FLOAT   : {
-        value_result->f = *(jfloat*)tos_addr;
-      break;
-    }
+    case T_FLOAT   : value_result->f = *(jfloat*)((address)tos_addr + (method->is_native() ? 4 : 0)); break;
     case T_DOUBLE  : value_result->d = *(jdouble*)tos_addr; break;
     case T_VOID    : /* Nothing to do */ break;
     default        : ShouldNotReachHere();

@@ -397,6 +397,42 @@ class MacroAssembler : public Assembler {
 
   // Branch and jump forms
   void j(address dest)   { far_jump(dest); }
+  void j(const Address& dest)        { far_jump(dest.target()); }
+  void far_jump(const Address& dest) { far_jump(dest.target()); }
+  void far_call(const Address& dest) { far_call(dest.target()); }
+  void rt_call(address dest, Register tmp = t0) { call_c(dest); }
+
+  // One word on the Java expression stack (riscv's push_reg/pop_reg of one register).
+  void push_reg(Register r) { subi(esp, esp, wordSize); sd(r, Address(esp, 0)); }
+  void pop_reg(Register r)  { ld(r, Address(esp, 0)); addi(esp, esp, wordSize); }
+
+  // N64 caller-saved: v0, v1, a0-a7, t0-t3, t8, t9 and f0-f23 ($at is the assembler's).
+  void push_call_clobbered_registers_except(RegSet exclude);
+  void pop_call_clobbered_registers_except(RegSet exclude);
+  void push_call_clobbered_registers() { push_call_clobbered_registers_except(RegSet()); }
+  void pop_call_clobbered_registers()  { pop_call_clobbered_registers_except(RegSet()); }
+
+  // Java's FCSR state (round to nearest, no traps, no flush to zero) after native code.
+  void restore_cpu_control_state_after_jni(Register tmp) { ctc1(zr, 31); }
+
+  // Atomic add (ll/sc, full fences): prev, if valid, receives the old value.
+  void atomic_add(Register prev, RegisterOrConstant incr, Register addr);
+  void atomic_addw(Register prev, RegisterOrConstant incr, Register addr);
+
+  void cast_primitive_type(BasicType type, Register Rt) {
+    switch (type) {
+      case T_BOOLEAN: sltu(Rt, zr, Rt);  break;
+      case T_CHAR   : zext(Rt, Rt, 16);  break;
+      case T_BYTE   : sext(Rt, Rt, 8);   break;
+      case T_SHORT  : sext(Rt, Rt, 16);  break;
+      case T_INT    : sext(Rt, Rt, 32);  break;
+      case T_LONG   : /* nothing to do */ break;
+      case T_VOID   : /* nothing to do */ break;
+      case T_FLOAT  : /* nothing to do */ break;
+      case T_DOUBLE : /* nothing to do */ break;
+      default: ShouldNotReachHere();
+    }
+  }
   void jr(Register rs)   { Assembler::jr(rs); }
   void ebreak()          { break_(0); }
 
