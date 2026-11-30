@@ -116,6 +116,8 @@ final class ProcessImpl extends Process {
                 }
                 case AIX:
                 case MACOS:
+                case IRIX:
+                    // IRIX: POSIX_SPAWN is fork + exec of jspawnhelper (no posix_spawn(3))
                     if (lm != LaunchMechanism.VFORK) {
                         return lm; // All but VFORK are valid
                     }
@@ -327,6 +329,7 @@ final class ProcessImpl extends Process {
         switch (OperatingSystem.current()) {
             case LINUX:
             case MACOS:
+            case IRIX:
                 stdin = (fds[0] == -1) ?
                         ProcessBuilder.NullOutputStream.INSTANCE :
                         new ProcessPipeOutputStream(fds[0]);
@@ -460,6 +463,7 @@ final class ProcessImpl extends Process {
             case LINUX:
             case MACOS:
             case AIX:
+            case IRIX:
                 // There is a risk that pid will be recycled, causing us to
                 // kill the wrong process!  So we only terminate processes
                 // that appear to still be running.  Even with this check,

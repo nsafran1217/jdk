@@ -46,6 +46,7 @@ public enum Architecture {
     LOONGARCH64(64, ByteOrder.LITTLE_ENDIAN),
     MIPSEL(32, ByteOrder.LITTLE_ENDIAN),
     MIPS64EL(64, ByteOrder.LITTLE_ENDIAN),
+    MIPS64(64, ByteOrder.BIG_ENDIAN),
     OTHER(is64bit() ? 64 : 32, ByteOrder.nativeOrder()),
     PPC(32, ByteOrder.BIG_ENDIAN),
     PPC64(64, ByteOrder.BIG_ENDIAN),
@@ -210,6 +211,14 @@ public enum Architecture {
     @ForceInline
     public static boolean isMIPS64EL() {
         return PlatformProps.TARGET_ARCH_IS_MIPS64EL;
+    }
+
+    /**
+     * {@return {@code true} if the current architecture is MIPS64 (big-endian)}
+     */
+    @ForceInline
+    public static boolean isMIPS64() {
+        return PlatformProps.TARGET_ARCH_IS_MIPS64;
     }
 
     /**

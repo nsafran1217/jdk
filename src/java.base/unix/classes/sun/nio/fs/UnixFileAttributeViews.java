@@ -30,11 +30,15 @@ import java.nio.file.*;
 import java.nio.file.attribute.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import jdk.internal.util.OperatingSystem;
 
 import static sun.nio.fs.UnixConstants.*;
 import static sun.nio.fs.UnixNativeDispatcher.*;
 
 class UnixFileAttributeViews {
+
+    // IRIX has no futimens(2) (or futimes): set times by path.
+    private static final boolean USE_FUTIMENS = !OperatingSystem.isIrix();
 
     static class Basic extends AbstractBasicFileAttributeView {
         protected final UnixPath file;
@@ -106,7 +110,7 @@ class UnixFileAttributeViews {
 
                 boolean retry = false;
                 try {
-                    if (fd >= 0)
+                    if (fd >= 0 && USE_FUTIMENS)
                         futimens(fd, accessValue, modValue);
                     else
                         utimensat(AT_FDCWD, file, accessValue, modValue,
@@ -126,7 +130,7 @@ class UnixFileAttributeViews {
                     if (modValue < 0L) modValue = 0L;
                     if (accessValue < 0L) accessValue= 0L;
                     try {
-                        if (fd >= 0)
+                        if (fd >= 0 && USE_FUTIMENS)
                             futimens(fd, accessValue, modValue);
                         else
                             utimensat(AT_FDCWD, file, accessValue, modValue,

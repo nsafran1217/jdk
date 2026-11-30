@@ -61,6 +61,12 @@ public final class PortConfig {
                 defaultLower = 32768;
                 defaultUpper = 65535;
                 break;
+            case IRIX:
+                // IRIX picks anonymous ports above IPPORT_RESERVED (<netinet/in.h>),
+                // randomized (systune inpcb_randomize_ports).
+                defaultLower = 1024;
+                defaultUpper = 65535;
+                break;
             default:
                 throw new InternalError("sun.net.PortConfig: unsupported OS: " + OperatingSystem.current());
         }
