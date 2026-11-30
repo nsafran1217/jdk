@@ -66,6 +66,23 @@ void Assembler::pd_patch_instruction(address branch, address target, const char*
 }
 
 // Code padding: an all-zero word is a MIPS nop.
+static RelocationHolder mips_address_relocation(address target, relocInfo::relocType rtype) {
+  switch (rtype) {
+    case relocInfo::external_word_type: return external_word_Relocation::spec(target);
+    case relocInfo::internal_word_type: return internal_word_Relocation::spec(target);
+    case relocInfo::opt_virtual_call_type: return opt_virtual_call_Relocation::spec();
+    case relocInfo::static_call_type: return static_call_Relocation::spec();
+    case relocInfo::runtime_call_type: return runtime_call_Relocation::spec();
+    case relocInfo::poll_type:
+    case relocInfo::poll_return_type: return Relocation::spec_simple(rtype);
+    case relocInfo::none: return RelocationHolder::none;
+    default: ShouldNotReachHere(); return RelocationHolder::none;
+  }
+}
+
+Address::Address(address target, relocInfo::relocType rtype)
+  : _base(noreg), _offset(0), _mode(literal), _rspec(mips_address_relocation(target, rtype)), _target(target) {}
+
 int AbstractAssembler::code_fill_byte() {
   return 0;
 }

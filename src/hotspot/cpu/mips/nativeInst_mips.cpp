@@ -22,6 +22,7 @@
 #include "code/codeCache.hpp"
 #include "code/compiledIC.hpp"
 #include "nativeInst_mips.hpp"
+#include "runtime/atomic.hpp"
 #include "oops/oop.inline.hpp"
 #include "runtime/handles.hpp"
 #include "runtime/orderAccess.hpp"
@@ -86,20 +87,20 @@ void NativeMovConstReg::print() {
   tty->print_cr(PTR_FORMAT ": li48 " INTPTR_FORMAT, p2i(instruction_address()), data());
 }
 
-// ---- NativeCall: li48 $t9; jalr $t9; nop
+// ---- NativeCall: bal 1f; nop; .dword dest; 1: ld $t9,0($ra); jalr $t9; nop
 
 bool NativeCall::is_at(address addr) {
   const mips::insn_t* p = (const mips::insn_t*)addr;
-  return is_li48_at(p) && ((p[0] >> 16) & 0x1f) == (unsigned)rcall->encoding() &&
-         p[4] == mips::Jalr(ra->encoding(), rcall->encoding()) && p[5] == mips::Nop();
+  return p[0] == mips::Bgezal(0, 3) && p[1] == mips::Nop() &&
+         p[4] == mips::Ld(rcall->encoding(), ra->encoding(), 0) &&
+         p[5] == mips::Jalr(ra->encoding(), rcall->encoding()) && p[6] == mips::Nop();
 }
 
-void NativeCall::set_destination_mt_safe(address dest) {
-  // The three patched instructions are not updated atomically: a thread executing the
-  // sequence meanwhile could see a mix. Callers hold the code cache lock or patch at a
-  // safepoint (DEOPTIMIZE_WHEN_PATCHING keeps C1 from patching live code).
-  set_destination(dest);
-  ICache::invalidate_range(instruction_address(), instruction_size);
+// One aligned 64-bit store: atomic for threads running the call, and data, not code, so no
+// I-cache flush.
+void NativeCall::set_destination(address dest) {
+  verify_alignment();
+  Atomic::store((address*)addr_at(data_offset), dest);
 }
 
 void NativeCall::verify() {
@@ -108,6 +109,14 @@ void NativeCall::verify() {
 
 void NativeCall::print() {
   tty->print_cr(PTR_FORMAT ": call " PTR_FORMAT, p2i(instruction_address()), p2i(destination()));
+}
+
+// ---- li48 call: li48 $t9; jalr $t9; nop
+
+bool NativeLi48Call::is_at(address addr) {
+  const mips::insn_t* p = (const mips::insn_t*)addr;
+  return is_li48_at(p) && ((p[0] >> 16) & 0x1f) == (unsigned)rcall->encoding() &&
+         p[4] == mips::Jalr(ra->encoding(), rcall->encoding()) && p[5] == mips::Nop();
 }
 
 // ---- NativeJump: li48 $at; jr $at; nop

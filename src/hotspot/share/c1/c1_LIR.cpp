@@ -350,7 +350,7 @@ LIR_OpArrayCopy::LIR_OpArrayCopy(LIR_Opr src, LIR_Opr src_pos, LIR_Opr dst, LIR_
   , _tmp(tmp)
   , _expected_type(expected_type)
   , _flags(flags) {
-#if defined(X86) || defined(AARCH64) || defined(S390) || defined(RISCV) || defined(PPC64)
+#if defined(X86) || defined(AARCH64) || defined(S390) || defined(RISCV) || defined(PPC64) || defined(MIPS64)
   if (expected_type != nullptr && flags == 0) {
     _stub = nullptr;
   } else {
@@ -1095,7 +1095,7 @@ LIR_List::LIR_List(Compilation* compilation, BlockBegin* block)
   , _file(nullptr)
   , _line(0)
 #endif
-#ifdef RISCV
+#if defined(RISCV) || defined(MIPS64)  // MIPS64: cpu/mips is riscv-derived
   , _cmp_opr1(LIR_OprFact::illegalOpr)
   , _cmp_opr2(LIR_OprFact::illegalOpr)
 #endif
@@ -1116,7 +1116,7 @@ void LIR_List::set_file_and_line(const char * file, int line) {
 }
 #endif
 
-#ifdef RISCV
+#if defined(RISCV) || defined(MIPS64)  // MIPS64: cpu/mips is riscv-derived
 void LIR_List::set_cmp_oprs(LIR_Op* op) {
   switch (op->code()) {
     case lir_cmp:

@@ -99,7 +99,7 @@ constexpr FloatRegister Ftos = f0;
 constexpr Register rscratch  = at;
 constexpr Register rcall     = t9;
 
-constexpr FloatRegister fscratch = f2;
+constexpr FloatRegister fscratch = f31;   // C1 allocates f0-f30 (c1_Defs_mips.hpp)
 
 // ---------------------------------------------------------------------------
 
@@ -136,6 +136,8 @@ class Address {
   Address(Register base, ByteSize disp)
     : _base(base), _offset(in_bytes(disp)), _mode(base_plus_offset), _target(nullptr) {}
 
+  // riscv's (address, relocType) form.
+  Address(address target, relocInfo::relocType rtype);
   Address(address target, const RelocationHolder& rspec)
     : _base(noreg), _offset(0), _mode(literal), _rspec(rspec), _target(target) {}
 
@@ -154,6 +156,12 @@ class Address {
 class RuntimeAddress: public Address {
  public:
   RuntimeAddress(address target) : Address(target, runtime_call_Relocation::spec()) {}
+};
+
+// An address inside the code being generated (relocated when the code moves).
+class InternalAddress: public Address {
+ public:
+  InternalAddress(address target) : Address(target, internal_word_Relocation::spec(target)) {}
 };
 
 class ExternalAddress: public Address {
@@ -177,6 +185,8 @@ class Assembler : public AbstractAssembler {
   static unsigned int instr_maxlen()                  { return instruction_size; }
 
   static bool is_simm16(int64_t x) { return -32768 <= x && x <= 32767; }
+  // riscv's immediate test, kept strict for code ported from riscv (any immediate works here).
+  static bool is_simm12(int64_t x) { return -2048 <= x && x <= 2047; }
   static bool is_uimm16(int64_t x) { return 0 <= x && x <= 65535; }
 
   void emit(mips::insn_t insn) { emit_int32((int32_t)insn); }

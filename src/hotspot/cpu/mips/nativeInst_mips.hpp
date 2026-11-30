@@ -28,7 +28,10 @@
 // Code sequences the VM inspects and patches. All fixed-length:
 //
 //   NativeMovConstReg  lui rd,a; ori rd,rd,b; dsll rd,rd,16; ori rd,rd,c     (li48)
-//   NativeCall         li48 $t9, dest; jalr $t9; nop                         (24 bytes)
+//   NativeCall         bal 1f; nop; .dword dest; 1: ld $t9,0($ra); jalr $t9; nop   (28 bytes)
+//                      The patchable Java call: its target is an aligned data word, so
+//                      re-targeting is one atomic store and needs no I-cache flush.
+//   li48 call          li48 $t9, dest; jalr $t9; nop (runtime calls, never patched)
 //   NativeJump         li48 $at, dest; jr $at; nop                           (24 bytes)
 //   stop               break 1; .dword message
 //   illegal            break 2
@@ -104,8 +107,9 @@ inline NativeMovConstReg* nativeMovConstReg_before(address addr) {
 class NativeCall : public NativeInstruction {
  public:
   enum {
-    instruction_size = 6 * NativeInstruction::instruction_size,
-    return_address_offset = instruction_size
+    instruction_size = 7 * NativeInstruction::instruction_size,
+    return_address_offset = instruction_size,
+    data_offset = 2 * NativeInstruction::instruction_size     // the target word, 8-aligned
   };
 
   static int byte_size() { return instruction_size; }
@@ -113,11 +117,11 @@ class NativeCall : public NativeInstruction {
   address next_instruction_address() const { return addr_at(instruction_size); }
   address return_address() const { return addr_at(return_address_offset); }
 
-  address destination() const { return (address)li48_value(0); }
-  void set_destination(address dest) { set_li48_value(0, (int64_t)dest); }
-  void set_destination_mt_safe(address dest);
+  address destination() const { return *(address*)addr_at(data_offset); }
+  void set_destination(address dest);
+  void set_destination_mt_safe(address dest) { set_destination(dest); }
 
-  void verify_alignment() {}
+  void verify_alignment() { assert(is_aligned(addr_at(data_offset), BytesPerLong), "call target word must be aligned"); }
   void verify();
   void print();
 
@@ -125,6 +129,15 @@ class NativeCall : public NativeInstruction {
   static bool is_call_before(address return_address) {
     return is_at(return_address - return_address_offset);
   }
+};
+
+// The unpatched runtime call: li48 $t9, dest; jalr $t9; nop.
+class NativeLi48Call : public NativeInstruction {
+ public:
+  enum { instruction_size = 6 * NativeInstruction::instruction_size };
+  address destination() const { return (address)li48_value(0); }
+  void set_destination(address dest) { set_li48_value(0, (int64_t)dest); }
+  static bool is_at(address addr);
 };
 
 inline NativeCall* nativeCall_at(address addr) {

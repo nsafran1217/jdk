@@ -115,7 +115,6 @@ class MacroAssembler : public Assembler {
   void ble(Register a, Register b, Label& L)  { bge(b, a, L); }
   void bgtu(Register a, Register b, Label& L) { bltu(b, a, L); }
   void bleu(Register a, Register b, Label& L) { bgeu(b, a, L); }
-  using Assembler::bltz; using Assembler::bgez; using Assembler::blez; using Assembler::bgtz;
   void j(Label& L) { b(L); }
 
   // ---- calls and jumps --------------------------------------------------------
@@ -134,6 +133,11 @@ class MacroAssembler : public Assembler {
   void leave();
 
   // ---- the thread's frame anchor --------------------------------------------------
+  // pc from a register (riscv's three-register form).
+  void set_last_Java_frame(Register last_java_sp, Register last_java_fp, Register last_java_pc) {
+    sd(last_java_pc, Address(xthread, in_bytes(JavaThread::frame_anchor_offset() + JavaFrameAnchor::last_Java_pc_offset())));
+    set_last_Java_frame(last_java_sp, last_java_fp, (address)nullptr, t0);
+  }
   void set_last_Java_frame(Register last_java_sp, Register last_java_fp, Label& L, Register tmp);
   void set_last_Java_frame(Register last_java_sp, Register last_java_fp, address last_java_pc, Register tmp);
   void reset_last_Java_frame(bool clear_fp);
@@ -245,10 +249,11 @@ class MacroAssembler : public Assembler {
   };
 
   void mv(Register rd, Register rs)                    { mov(rd, rs); }
-  void mv(Register rd, int64_t imm)                    { li(rd, imm); }
+  template<typename T, ENABLE_IF(std::is_integral<T>::value || std::is_enum<T>::value)>
+  void mv(Register rd, T imm)                          { li(rd, (int64_t)imm); }
   void mv(Register rd, address addr)                   { li48(rd, (int64_t)(uintptr_t)addr); }
   void la(Register rd, address addr)                   { li48(rd, (int64_t)(uintptr_t)addr); }
-  void la(Register rd, const Address& adr)             { lea(rd, adr); }
+  void la(Register rd, const Address& adr);
   void la(Register rd, Label& L);
 
   void add(Register rd, Register rs1, Register rs2)    { daddu(rd, rs1, rs2); }
@@ -410,6 +415,9 @@ class MacroAssembler : public Assembler {
                                Register method_result, Register scan_tmp, Label& no_such_interface,
                                bool return_method = true);
   void lookup_virtual_method(Register recv_klass, RegisterOrConstant vtable_index, Register method_result);
+  void lookup_interface_method_stub(Register recv_klass, Register holder_klass, Register resolved_klass,
+                                    Register method_result, Register temp_reg, Register temp_reg2,
+                                    int itable_index, Label& L_no_such_interface);
   // The card table's byte_map_base (any 64-bit value).
   void load_byte_map_base(Register reg);
   void clinit_barrier(Register klass, Register tmp, Label* L_fast_path = nullptr, Label* L_slow_path = nullptr);
@@ -423,13 +431,23 @@ class MacroAssembler : public Assembler {
   // riscv's loads/stores with a temp for far addresses: ours legitimize through $at.
   void ld(Register rd, const Address& a, Register tmp) { ld(rd, a); }
   void sd(Register rs, const Address& a, Register tmp) { sd(rs, a); }
+  void sw(Register rs, const Address& a, Register tmp) { sw(rs, a); }
+  void sh(Register rs, const Address& a, Register tmp) { sh(rs, a); }
+  void sb(Register rs, const Address& a, Register tmp) { sb(rs, a); }
+  // The secondary-supers table is off (vm_version_mips.cpp).
+  void lookup_secondary_supers_table_var(Register sub_klass, Register r_super_klass, Register result,
+                                         Register tmp1, Register tmp2, Register tmp3, Register tmp4,
+                                         Label* L_success) { ShouldNotReachHere(); }
 
   // All registers a C call may change (the N64 caller-saved set).
   void push_CPU_state(bool save_vectors = false, int vector_size_in_bytes = 0) { push_call_clobbered_registers(); }
   void pop_CPU_state(bool restore_vectors = false, int vector_size_in_bytes = 0) { pop_call_clobbered_registers(); }
 
+  // A patchable call (NativeCall): bal; nop; .dword target; ld $t9; jalr; nop, with the
+  // target word 8-aligned (a nop first if needed). Returns the call's address.
+  address patchable_call(address target, const RelocationHolder& rspec);
   // A relocated call: the NativeCall shape. Returns the call's address.
-  address reloc_call(Address entry, Register tmp = t1);
+  address reloc_call(Address entry, Register tmp = t1) { return patchable_call(entry.target(), entry.rspec()); }
   // Continuations are off on this port.
   void post_call_nop();
   static inline void assert_alignment(address pc, int alignment = Assembler::instruction_size) {
@@ -456,11 +474,68 @@ class MacroAssembler : public Assembler {
   void object_move(OopMap* map, int oop_handle_offset, int framesize_in_slots,
                    VMRegPair src, VMRegPair dst, bool is_receiver, int* receiver_offset);
 
+  // ---- C1 support (riscv's names) ----
+  void seqz(Register rd, Register rs) { sltiu(rd, rs, 1); }
+  void snez(Register rd, Register rs) { sltu(rd, zr, rs); }
+  void pause() { nop(); }                         // MIPS IV has no spin hint
+  void build_frame(int framesize);
+  void remove_frame(int framesize);
+  void increment(const Address dst, int64_t value = 1, Register tmp1 = t0, Register tmp2 = t1);
+  void decrement(const Address dst, int64_t value = 1, Register tmp1 = t0, Register tmp2 = t1) { increment(dst, -value, tmp1, tmp2); }
+  void decrementw(const Address dst, int32_t value = 1, Register tmp1 = t0, Register tmp2 = t1) { incrementw(dst, -value, tmp1, tmp2); }
+  void zero_memory(Register addr, Register len, Register tmp);
+  void get_thread(Register thread);
+  void reserved_stack_check();
+  void get_polling_page(Register dest, relocInfo::relocType rtype);
+  void read_polling_page(Register r, int32_t offset, relocInfo::relocType rtype);
+  // A virtual call through an inline cache: the IC data (t0, see ic_check) then the call.
+  address ic_call(address entry, jint method_index = 0);
+  // The stub a static call goes through to reach the interpreter (compiledIC_mips.cpp):
+  // li48 xmethod, <Method*>; li48 $at, <c2i entry>; jr $at; nop.
+  void emit_static_call_stub();
+  // Floating-point compare and branch (riscv's float_beq etc.): is_unordered also branches
+  // on NaN.
+  void float_beq(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false);
+  void float_bne(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false);
+  void float_blt(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false);
+  void float_ble(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false);
+  void float_bgt(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false) { float_blt(b, a, l, is_far, is_unordered); }
+  void float_bge(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false) { float_ble(b, a, l, is_far, is_unordered); }
+  void double_beq(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false);
+  void double_bne(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false);
+  void double_blt(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false);
+  void double_ble(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false);
+  void double_bgt(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false) { double_blt(b, a, l, is_far, is_unordered); }
+  void double_bge(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false) { double_ble(b, a, l, is_far, is_unordered); }
+  void bltz(Register r, Label& L, bool is_far) { Assembler::bltz(r, L); }
+  void bgez(Register r, Label& L, bool is_far) { Assembler::bgez(r, L); }
+  void blez(Register r, Label& L, bool is_far) { Assembler::blez(r, L); }
+  void bgtz(Register r, Label& L, bool is_far) { Assembler::bgtz(r, L); }
+  using Assembler::bltz; using Assembler::bgez; using Assembler::blez; using Assembler::bgtz;
+  // Atomics (ll/sc between full fences); prev, if valid, gets the old value.
+  void atomic_xchg(Register prev, Register newv, Register addr);
+  void atomic_xchgw(Register prev, Register newv, Register addr);
+  void atomic_xchgal(Register prev, Register newv, Register addr) { atomic_xchg(prev, newv, addr); }
+  void atomic_xchgalw(Register prev, Register newv, Register addr) { atomic_xchgw(prev, newv, addr); }
+  void atomic_xchgwu(Register prev, Register newv, Register addr) { atomic_xchgw(prev, newv, addr); zext(prev, prev, 32); }
+  void atomic_xchgalwu(Register prev, Register newv, Register addr) { atomic_xchgwu(prev, newv, addr); }
+  void atomic_addal(Register prev, RegisterOrConstant incr, Register addr) { atomic_add(prev, incr, addr); }
+  void atomic_addalw(Register prev, RegisterOrConstant incr, Register addr) { atomic_addw(prev, incr, addr); }
+  // Off on this port (vm_version_mips.cpp): no immediate FP loads, FMA, CRC32 intrinsics.
+  static bool can_fp_imm_load(float imm) { return false; }
+  static bool can_dp_imm_load(double imm) { return false; }
+  void fli_s(FloatRegister fd, float imm) { ShouldNotReachHere(); }
+  void fli_d(FloatRegister fd, double imm) { ShouldNotReachHere(); }
+  void fmadd_s(FloatRegister fd, FloatRegister a, FloatRegister b, FloatRegister c) { ShouldNotReachHere(); }
+  void fmadd_d(FloatRegister fd, FloatRegister a, FloatRegister b, FloatRegister c) { ShouldNotReachHere(); }
+  void update_byte_crc32(Register crc, Register val, Register table) { ShouldNotReachHere(); }
+
   // Branch and jump forms
   void j(address dest)   { far_jump(dest); }
   void j(const Address& dest)        { far_jump(dest.target()); }
-  void far_jump(const Address& dest) { far_jump(dest.target()); }
-  void far_call(const Address& dest) { far_call(dest.target()); }
+  // A relocated destination (RuntimeAddress etc.) records its relocation at the li48.
+  void far_jump(const Address& dest) { if (dest.rspec().type() != relocInfo::none) relocate(dest.rspec()); far_jump(dest.target()); }
+  void far_call(const Address& dest) { if (dest.rspec().type() != relocInfo::none) relocate(dest.rspec()); far_call(dest.target()); }
   void rt_call(address dest, Register tmp = t0) { call_c(dest); }
 
   // One word on the Java expression stack (riscv's push_reg/pop_reg of one register).

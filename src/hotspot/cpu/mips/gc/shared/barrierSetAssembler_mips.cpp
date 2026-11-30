@@ -226,12 +226,50 @@ void BarrierSetAssembler::clear_patching_epoch() {
 // nmethod entry barriers patch compiled code (mips: a guard word compared with the
 // thread's disarmed value). The core VM has no compiled methods that need one: with
 // Continuations off, Serial/Parallel/Epsilon have no BarrierSetNMethod. M2 (C1) ports it.
+// The entry barrier (stw_instruction_and_data_patch, as riscv). The C1 / native-wrapper form
+// ends at frame_complete, and BarrierSetNMethod (barrierSetNMethod_mips.cpp) finds the guard
+// word right before it:
+//
+//   li48  t0, <guard>                 internal-word relocation: fixed up when the code moves
+//   lwu   t0, 0(t0)
+//   lwu   t1, disarmed(xthread)
+//   beq   t0, t1, skip ; nop
+//   li48  $t9, method_entry_barrier ; jalr $t9 ; nop
+//   b     skip ; nop
+//   guard: .word 0
+//   skip:
+//
+// The C2 form (slow_path != nullptr) branches out of line; its guard is in the stub.
 void BarrierSetAssembler::nmethod_entry_barrier(MacroAssembler* masm, Label* slow_path, Label* continuation, Label* guard) {
   BarrierSetNMethod* bs_nm = BarrierSet::barrier_set()->barrier_set_nmethod();
   if (bs_nm == nullptr) {
     return;
   }
-  Unimplemented();
+  Label local_guard;
+  if (slow_path == nullptr) {
+    guard = &local_guard;
+  }
+
+  __ la(t0, *guard);            // relocated with the code (internal word)
+  __ lwu(t0, Address(t0, 0));
+  Address thread_disarmed_addr(xthread, in_bytes(bs_nm->thread_disarmed_guard_value_offset()));
+  __ lwu(t1, thread_disarmed_addr);
+
+  if (slow_path == nullptr) {
+    Label skip_barrier;
+    __ beq(t0, t1, skip_barrier);
+    __ call_c(StubRoutines::method_entry_barrier());
+    __ b(skip_barrier);
+
+    __ bind(local_guard);
+    MacroAssembler::assert_alignment(__ pc());
+    __ emit_int32(0); // nmethod guard value. Skipped over in common case.
+    __ bind(skip_barrier);
+  } else {
+    __ beq(t0, t1, *continuation);
+    __ b(*slow_path);
+    __ bind(*continuation);
+  }
 }
 
 void BarrierSetAssembler::c2i_entry_barrier(MacroAssembler* masm) {

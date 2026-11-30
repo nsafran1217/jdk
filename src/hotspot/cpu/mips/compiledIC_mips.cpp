@@ -32,37 +32,102 @@
 #include "runtime/mutexLocker.hpp"
 #include "runtime/safepoint.hpp"
 
+// ----------------------------------------------------------------------------
 
 #define __ masm->
 address CompiledDirectCall::emit_to_interp_stub(MacroAssembler *masm, address mark) {
-  Unimplemented(); // MIPS: not yet ported (riscv: CompiledDirectCall::emit_to_interp_stub)
+  precond(__ code()->stubs()->start() != badAddress);
+  precond(__ code()->stubs()->end() != badAddress);
+  // Stub is fixed up when the corresponding call is converted from
+  // calling compiled code to calling interpreted code.
+  // li48 xmethod, 0
+  // li48 $at, 0; jr $at; nop      (NativeJump)
+
+  if (mark == nullptr) {
+    mark = __ inst_mark();  // Get mark within main instrs section.
+  }
+
+  address base = __ start_a_stub(to_interp_stub_size());
+  int offset = __ offset();
+  if (base == nullptr) {
+    return nullptr;  // CodeBuffer::expand failed
+  }
+  // static stub relocation stores the instruction address of the call
+  __ relocate(static_stub_Relocation::spec(mark));
+
+  __ emit_static_call_stub();
+
+  assert((__ offset() - offset) <= (int)to_interp_stub_size(), "stub too big");
+  __ end_a_stub();
+  return base;
 }
 #undef __
 
 int CompiledDirectCall::to_interp_stub_size() {
-  Unimplemented(); // MIPS: not yet ported (riscv: CompiledDirectCall::to_interp_stub_size)
+  return NativeMovConstReg::instruction_size + NativeJump::instruction_size;   // 40 bytes
 }
 
 int CompiledDirectCall::to_trampoline_stub_size() {
-  Unimplemented(); // MIPS: not yet ported (riscv: CompiledDirectCall::to_trampoline_stub_size)
+  return 0;   // no trampolines: calls reach any address
 }
 
+// Relocation entries for call stub, compiled java to interpreter.
 int CompiledDirectCall::reloc_to_interp_stub() {
-  Unimplemented(); // MIPS: not yet ported (riscv: CompiledDirectCall::reloc_to_interp_stub)
+  return 4; // static_stub + metadata in emit_to_interp_stub, 1 in emit_call (and slack)
 }
 
 void CompiledDirectCall::set_to_interpreted(const methodHandle& callee, address entry) {
-  Unimplemented(); // MIPS: not yet ported (riscv: CompiledDirectCall::set_to_interpreted)
+  address stub = find_stub();
+  guarantee(stub != nullptr, "stub not found");
+
+  // Creation also verifies the object.
+  NativeMovConstReg* method_holder
+    = nativeMovConstReg_at(stub);
+#ifdef ASSERT
+  NativeGeneralJump* jump = nativeGeneralJump_at(method_holder->next_instruction_address());
+
+  verify_mt_safe(callee, entry, method_holder, jump);
+#endif
+  // Update stub.
+  method_holder->set_data((intptr_t)callee());
+  NativeGeneralJump::insert_unconditional(method_holder->next_instruction_address(), entry);
+  ICache::invalidate_range(stub, to_interp_stub_size());
+  // Update jump to call.
+  set_destination_mt_safe(stub);
 }
 
 void CompiledDirectCall::set_stub_to_clean(static_stub_Relocation* static_stub) {
-  Unimplemented(); // MIPS: not yet ported (riscv: CompiledDirectCall::set_stub_to_clean)
+  // Reset stub.
+  address stub = static_stub->addr();
+  assert(stub != nullptr, "stub not found");
+  assert(CompiledICLocker::is_safe(stub), "mt unsafe call");
+  // Creation also verifies the object.
+  NativeMovConstReg* method_holder
+    = nativeMovConstReg_at(stub);
+  method_holder->set_data(0);
+  NativeJump* jump = nativeJump_at(method_holder->next_instruction_address());
+  jump->set_jump_destination((address)-1);
 }
 
+//-----------------------------------------------------------------------------
+// Non-product mode code
 #ifndef PRODUCT
 
 void CompiledDirectCall::verify() {
-  Unimplemented(); // MIPS: not yet ported (riscv: CompiledDirectCall::verify)
+  // Verify call.
+  _call->verify();
+  _call->verify_alignment();
+
+  // Verify stub.
+  address stub = find_stub();
+  assert(stub != nullptr, "no stub found for static call");
+  // Creation also verifies the object.
+  NativeMovConstReg* method_holder
+    = nativeMovConstReg_at(stub);
+  NativeJump* jump = nativeJump_at(method_holder->next_instruction_address());
+
+  // Verify state.
+  assert(is_clean() || is_call_to_compiled() || is_call_to_interpreted(), "sanity check");
 }
 
 #endif // !PRODUCT

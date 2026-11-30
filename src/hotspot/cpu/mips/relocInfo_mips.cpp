@@ -30,30 +30,63 @@
 #include "oops/oop.inline.hpp"
 #include "runtime/safepoint.hpp"
 
+// Addresses in code are li48 sequences (NativeMovConstReg), on their own (oops, metadata,
+// internal and external words) or heading a runtime call (li48 $t9; jalr) or NativeJump
+// (li48 $at; jr), except a patchable Java call (NativeCall), whose target is a data word. A
+// relocation points at the sequence's first instruction. The values are absolute, so code
+// that moves keeps its calls; internal words are rewritten.
+
 void Relocation::pd_set_data_value(address x, bool verify_only) {
-  Unimplemented(); // MIPS: not yet ported (riscv: Relocation::pd_set_data_value)
+  NativeInstruction* ni = nativeInstruction_at(addr());
+  assert(ni->is_li48(), "li48 expected at a data relocation");
+  if (verify_only) {
+    guarantee(ni->li48_value(0) == (int64_t)(uintptr_t)x, "data relocation mismatch");
+    return;
+  }
+  ni->set_li48_value(0, (int64_t)(uintptr_t)x);
 }
 
 address Relocation::pd_call_destination(address orig_addr) {
-  Unimplemented(); // MIPS: not yet ported (riscv: Relocation::pd_call_destination)
+  assert(is_call(), "should be a call here");
+  NativeInstruction* ni = nativeInstruction_at(addr());
+  if (ni->is_call()) {
+    return nativeCall_at(addr())->destination();
+  }
+  if (NativeLi48Call::is_at(addr())) {
+    return ((NativeLi48Call*)addr())->destination();
+  }
+  assert(ni->is_jump(), "call or jump expected at a call relocation");
+  return nativeJump_at(addr())->jump_destination();
 }
 
 void Relocation::pd_set_call_destination(address x) {
-  Unimplemented(); // MIPS: not yet ported (riscv: Relocation::pd_set_call_destination)
+  assert(is_call(), "should be a call here");
+  NativeInstruction* ni = nativeInstruction_at(addr());
+  if (ni->is_call()) {
+    nativeCall_at(addr())->set_destination(x);
+  } else if (NativeLi48Call::is_at(addr())) {
+    ((NativeLi48Call*)addr())->set_destination(x);
+  } else {
+    assert(ni->is_jump(), "call or jump expected at a call relocation");
+    nativeJump_at(addr())->set_jump_destination(x);
+  }
 }
 
+// No address is stored as data in the code stream (no literal pools).
 address* Relocation::pd_address_in_code() {
-  Unimplemented(); // MIPS: not yet ported (riscv: Relocation::pd_address_in_code)
+  ShouldNotReachHere();
+  return nullptr;
 }
 
 address Relocation::pd_get_address_from_code() {
-  Unimplemented(); // MIPS: not yet ported (riscv: Relocation::pd_get_address_from_code)
+  NativeInstruction* ni = nativeInstruction_at(addr());
+  assert(ni->is_li48(), "li48 expected");
+  return (address)(intptr_t)ni->li48_value(0);
 }
 
 void poll_Relocation::fix_relocation_after_move(const CodeBuffer* src, CodeBuffer* dest) {
-  Unimplemented(); // MIPS: not yet ported (riscv: poll_Relocation::fix_relocation_after_move)
+  // The poll reads the thread's polling word: nothing in it depends on the code's address.
 }
 
 void metadata_Relocation::pd_fix_value(address x) {
-  Unimplemented(); // MIPS: not yet ported (riscv: metadata_Relocation::pd_fix_value)
 }

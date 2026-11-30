@@ -36,6 +36,8 @@
 #include "compiler/oopMap.hpp"
 #include "code/compiledIC.hpp"
 #include "runtime/jniHandles.hpp"
+#include "runtime/interfaceSupport.inline.hpp"
+#include "memory/universe.hpp"
 #include "gc/shared/cardTableBarrierSet.hpp"
 #include "runtime/continuation.hpp"
 #include "runtime/lockStack.hpp"
@@ -86,15 +88,30 @@ void MacroAssembler::li48(Register dst, int64_t imm) {
   ori(dst, dst, imm & 0xffff);
 }
 
+// Metadata and oop immediates: an li48 with a relocation (filled in when the code is
+// installed, patched when the value changes). A null placeholder gets its own index.
 void MacroAssembler::mov_metadata(Register dst, Metadata* obj) {
-  int index = oop_recorder()->find_index(obj);
-  RelocationHolder rspec = metadata_Relocation::spec(index);
-  relocate(rspec);
+  int index = (obj == nullptr) ? oop_recorder()->allocate_metadata_index(obj)
+                               : oop_recorder()->find_index(obj);
+  relocate(metadata_Relocation::spec(index));
   li48(dst, (int64_t)(uintptr_t)obj);
 }
 
 void MacroAssembler::movoop(Register dst, jobject obj) {
-  Unimplemented();
+  int index;
+  if (obj == nullptr) {
+    index = oop_recorder()->allocate_oop_index(obj);
+  } else {
+#ifdef ASSERT
+    {
+      ThreadInVMfromUnknown tiv;
+      assert(Universe::heap()->is_in(JNIHandles::resolve(obj)), "should be real oop");
+    }
+#endif
+    index = oop_recorder()->find_index(obj);
+  }
+  relocate(oop_Relocation::spec(index));
+  li48(dst, (int64_t)(uintptr_t)obj);
 }
 
 void MacroAssembler::add_imm(Register dst, Register src, int64_t imm) {
@@ -211,6 +228,10 @@ void MacroAssembler::leave() {
 void MacroAssembler::set_last_Java_frame(Register last_java_sp, Register last_java_fp,
                                          address last_java_pc, Register tmp) {
   if (last_java_pc != nullptr) {
+    if (code()->contains(last_java_pc)) {
+      // a pc in this code: relocated with it (see la(Register, Label&))
+      relocate(internal_word_Relocation::spec_for_immediate());
+    }
     li48(tmp, (int64_t)(uintptr_t)last_java_pc);
     sd(tmp, Address(xthread, in_bytes(JavaThread::frame_anchor_offset() + JavaFrameAnchor::last_Java_pc_offset())));
   }
@@ -226,13 +247,8 @@ void MacroAssembler::set_last_Java_frame(Register last_java_sp, Register last_ja
 
 void MacroAssembler::set_last_Java_frame(Register last_java_sp, Register last_java_fp,
                                          Label& L, Register tmp) {
-  if (L.is_bound()) {
-    set_last_Java_frame(last_java_sp, last_java_fp, code()->insts()->start() + L.loc_pos(), tmp);
-    return;
-  }
-  // The li48 is patched with the label's address when it binds (Assembler::patch_branch).
-  L.add_patch_at(code(), locator());
-  li48(tmp, (int64_t)(uintptr_t)pc());
+  // The label's address, relocated with the code (la).
+  la(tmp, L);
   sd(tmp, Address(xthread, in_bytes(JavaThread::frame_anchor_offset() + JavaFrameAnchor::last_Java_pc_offset())));
   set_last_Java_frame(last_java_sp, last_java_fp, (address)nullptr, tmp);
 }
@@ -842,9 +858,16 @@ void MacroAssembler::decode_heap_oop_not_null(Register dst, Register src) {
 
 // ---- riscv's helper vocabulary (macroAssembler_mips.hpp) ----------------------------------
 
+void MacroAssembler::la(Register rd, const Address& adr) {
+  lea(rd, adr);
+}
+
+// A label's address is absolute here (riscv's is pc-relative), so it carries an internal-word
+// relocation: when the code is copied out of its CodeBuffer the li48 is moved along with it.
 void MacroAssembler::la(Register rd, Label& L) {
+  relocate(internal_word_Relocation::spec_for_immediate());
   if (L.is_bound()) {
-    li48(rd, (int64_t)(uintptr_t)(code()->insts()->start() + L.loc_pos()));
+    li48(rd, (int64_t)(uintptr_t)code()->locator_address(L.loc()));
   } else {
     // patched when L binds (Assembler::patch_branch handles li48)
     L.add_patch_at(code(), locator());
@@ -1104,13 +1127,15 @@ void MacroAssembler::pop_cont_fastpath(Register java_thread) {
 void MacroAssembler::cmpxchg(Register addr, Register expected, Register new_val,
                              Assembler::operand_size size, Assembler::Aqrl acquire, Assembler::Aqrl release,
                              Register result, bool result_as_bool) {
-  assert(size == int64 || size == int32, "only 32- and 64-bit cmpxchg");
+  // int32 compares sign-extended values, uint32 (narrow oops) zero-extended ones.
+  assert(size == int64 || size == int32 || size == uint32, "only 32- and 64-bit cmpxchg");
   assert_different_registers(addr, expected, rscratch, rcall);
   assert_different_registers(new_val, rscratch, rcall);
   Label retry, done;
   sync();
   bind(retry);
   if (size == int64) lld(rscratch, Address(addr, 0)); else ll(rscratch, Address(addr, 0));
+  if (size == uint32) zext(rscratch, rscratch, 32);
   bne(rscratch, expected, done);
   mov(rcall, new_val);
   if (size == int64) scd(rcall, Address(addr, 0)); else sc(rcall, Address(addr, 0));
@@ -1713,11 +1738,21 @@ void MacroAssembler::bang_stack_size(Register size, Register tmp) {
   }
 }
 
-address MacroAssembler::reloc_call(Address entry, Register tmp) {
+address MacroAssembler::patchable_call(address target, const RelocationHolder& rspec) {
+  if (!is_aligned(offset(), BytesPerLong)) {
+    nop();
+  }
   address call_pc = pc();
-  relocate(entry.rspec());
-  li48(rcall, (int64_t)(uintptr_t)entry.target());
-  jalr(rcall);
+  if (rspec.type() != relocInfo::none) {
+    relocate(rspec);
+  }
+  emit_int32(mips::Bgezal(0, 3));                    // bal 1f: ra = the target word
+  emit_int32(mips::Nop());
+  emit_int32((uint32_t)((uint64_t)(uintptr_t)target >> 32));
+  emit_int32((uint32_t)(uintptr_t)target);
+  Assembler::ld(rcall, Address(ra, 0));              // 1:
+  jalr(rcall);                                       // jalr $t9; nop
+  assert(pc() - call_pc == NativeCall::instruction_size, "NativeCall shape");
   return call_pc;
 }
 
@@ -1846,6 +1881,246 @@ void MacroAssembler::object_move(OopMap* map, int oop_handle_offset, int framesi
     sd(rHandle, Address(sp, reg2offset_out(dst.first())));
   }
 }
+
+// ---- C1 support ------------------------------------------------------------------------
+
+// riscv's frame shape: fp and ra at the top of the frame.
+void MacroAssembler::build_frame(int framesize) {
+  assert(framesize >= 2, "framesize must include space for FP/RA");
+  assert(framesize % (2*wordSize) == 0, "must preserve 2*wordSize alignment");
+  sub(sp, sp, framesize);
+  sd(fp, Address(sp, framesize - 2 * wordSize));
+  sd(ra, Address(sp, framesize - wordSize));
+  if (PreserveFramePointer) { add(fp, sp, framesize); }
+}
+
+// Loads before raising sp (IRIX signal frames go right below sp).
+void MacroAssembler::remove_frame(int framesize) {
+  assert(framesize >= 2, "framesize must include space for FP/RA");
+  assert(framesize % (2*wordSize) == 0, "must preserve 2*wordSize alignment");
+  ld(fp, Address(sp, framesize - 2 * wordSize));
+  ld(ra, Address(sp, framesize - wordSize));
+  add(sp, sp, framesize);
+}
+
+void MacroAssembler::increment(const Address dst, int64_t value, Register tmp1, Register tmp2) {
+  ld(tmp1, dst);
+  add(tmp1, tmp1, value);
+  sd(tmp1, dst);
+}
+
+// Zero len bytes (a nonzero multiple of 8) at addr; destroys len and tmp.
+void MacroAssembler::zero_memory(Register addr, Register len, Register tmp) {
+  assert_different_registers(addr, len, tmp, t0, t1);
+  Label loop;
+  mv(tmp, addr);
+  bind(loop);
+  sd(zr, Address(tmp, 0));
+  addi(tmp, tmp, wordSize);
+  subi(len, len, wordSize);
+  bgtz(len, loop);
+}
+
+void MacroAssembler::get_thread(Register thread) {
+  RegSet saved_regs = RegSet::of(v0, v1) + RegSet::range(a0, a7) + RegSet::range(t0, t3) +
+                      RegSet::of(t8, ra) - thread;
+  push_reg(saved_regs, sp);
+  call_c(CAST_FROM_FN_PTR(address, Thread::current));
+  if (thread != v0) {
+    mv(thread, v0);
+  }
+  pop_reg(saved_regs, sp);
+}
+
+void MacroAssembler::reserved_stack_check() {
+  // testing if reserved zone needs to be enabled
+  Label no_reserved_zone_enabling;
+
+  ld(t0, Address(xthread, JavaThread::reserved_stack_activation_offset()));
+  bltu(sp, t0, no_reserved_zone_enabling);
+
+  enter();   // RA and FP are live.
+  mv(c_rarg0, xthread);
+  rt_call(CAST_FROM_FN_PTR(address, SharedRuntime::enable_stack_reserved_zone));
+  leave();
+
+  // We have already removed our own frame. throw_delayed_StackOverflowError will think
+  // that it's been called by our caller.
+  far_jump(SharedRuntime::throw_delayed_StackOverflowError_entry());
+  should_not_reach_here();
+
+  bind(no_reserved_zone_enabling);
+}
+
+void MacroAssembler::get_polling_page(Register dest, relocInfo::relocType rtype) {
+  ld(dest, Address(xthread, JavaThread::polling_page_offset()));
+}
+
+void MacroAssembler::read_polling_page(Register r, int32_t offset, relocInfo::relocType rtype) {
+  relocate(rtype);
+  lwu(zr, Address(r, offset));
+}
+
+address MacroAssembler::ic_call(address entry, jint method_index) {
+  address mark = pc();
+  RelocationHolder rh = virtual_call_Relocation::spec(mark, method_index);
+  li48(t0, (int64_t)(intptr_t)Universe::non_oop_word());
+  assert_cond(entry != nullptr);
+  return reloc_call(Address(entry, rh));
+}
+
+void MacroAssembler::emit_static_call_stub() {
+  // CompiledDirectCall::set_to_interpreted knows the exact layout of this stub.
+  mov_metadata(xmethod, (Metadata*)nullptr);
+  // Jump to the entry point of the c2i stub (NativeJump shape).
+  far_jump((address)nullptr);
+}
+
+#define MIPS_FBRANCH(NAME, FMT, CMP_ORDERED, CMP_UNORD_NEG, SWAP_UNORD)                        \
+  void MacroAssembler::NAME(FloatRegister a, FloatRegister b, Label& l, bool is_far, bool is_unordered) { \
+    if (is_unordered) {                                                                        \
+      /* branch if the opposite (ordered) comparison fails: NaN or condition */                \
+      c_##FMT(mips::CMP_UNORD_NEG, b, a);                                                      \
+      bc1f(l);                                                                                 \
+    } else {                                                                                   \
+      c_##FMT(mips::CMP_ORDERED, a, b);                                                        \
+      bc1t(l);                                                                                 \
+    }                                                                                          \
+  }
+MIPS_FBRANCH(float_blt,  s, fc_olt, fc_ole, true)
+MIPS_FBRANCH(float_ble,  s, fc_ole, fc_olt, true)
+MIPS_FBRANCH(double_blt, d, fc_olt, fc_ole, true)
+MIPS_FBRANCH(double_ble, d, fc_ole, fc_olt, true)
+#undef MIPS_FBRANCH
+
+void MacroAssembler::float_beq(FloatRegister a, FloatRegister b, Label& l, bool is_far, bool is_unordered) {
+  c_s(mips::fc_eq, a, b); bc1t(l);
+}
+void MacroAssembler::float_bne(FloatRegister a, FloatRegister b, Label& l, bool is_far, bool is_unordered) {
+  c_s(mips::fc_eq, a, b); bc1f(l);
+}
+void MacroAssembler::double_beq(FloatRegister a, FloatRegister b, Label& l, bool is_far, bool is_unordered) {
+  c_d(mips::fc_eq, a, b); bc1t(l);
+}
+void MacroAssembler::double_bne(FloatRegister a, FloatRegister b, Label& l, bool is_far, bool is_unordered) {
+  c_d(mips::fc_eq, a, b); bc1f(l);
+}
+
+static void atomic_xchg_impl(MacroAssembler* masm, bool wide, Register prev, Register newv, Register addr) {
+  assert_different_registers(addr, newv, rscratch, rcall);
+  Label retry;
+  masm->sync();
+  masm->bind(retry);
+  if (wide) masm->lld(rscratch, Address(addr, 0)); else masm->ll(rscratch, Address(addr, 0));
+  masm->mov(rcall, newv);
+  if (wide) masm->scd(rcall, Address(addr, 0)); else masm->sc(rcall, Address(addr, 0));
+  masm->beq(rcall, zr, retry);
+  masm->sync();
+  if (prev->is_valid()) {
+    masm->mov(prev, rscratch);
+  }
+}
+
+void MacroAssembler::atomic_xchg(Register prev, Register newv, Register addr)  { atomic_xchg_impl(this, true, prev, newv, addr); }
+void MacroAssembler::atomic_xchgw(Register prev, Register newv, Register addr) { atomic_xchg_impl(this, false, prev, newv, addr); }
+
+// From macroAssembler_riscv.cpp.
+void MacroAssembler::lookup_interface_method_stub(Register recv_klass,
+                                                  Register holder_klass,
+                                                  Register resolved_klass,
+                                                  Register method_result,
+                                                  Register temp_itbl_klass,
+                                                  Register scan_temp,
+                                                  int itable_index,
+                                                  Label& L_no_such_interface) {
+  // 'method_result' is only used as output register at the very end of this method.
+  // Until then we can reuse it as 'holder_offset'.
+  Register holder_offset = method_result;
+  assert_different_registers(resolved_klass, recv_klass, holder_klass, temp_itbl_klass, scan_temp, holder_offset);
+
+  int vtable_start_offset_bytes = in_bytes(Klass::vtable_start_offset());
+  int scan_step = itableOffsetEntry::size() * wordSize;
+  int ioffset_bytes = in_bytes(itableOffsetEntry::interface_offset());
+  int ooffset_bytes = in_bytes(itableOffsetEntry::offset_offset());
+  int itmentry_off_bytes = in_bytes(itableMethodEntry::method_offset());
+  const int vte_scale = exact_log2(vtableEntry::size_in_bytes());
+
+  Label L_loop_search_resolved_entry, L_resolved_found, L_holder_found;
+
+  lwu(scan_temp, Address(recv_klass, Klass::vtable_length_offset()));
+  add(recv_klass, recv_klass, vtable_start_offset_bytes + ioffset_bytes);
+  // itableOffsetEntry[] itable = recv_klass + Klass::vtable_start_offset()
+  //                            + sizeof(vtableEntry) * (recv_klass->_vtable_len);
+  // scan_temp = &(itable[0]._interface)
+  // temp_itbl_klass = itable[0]._interface;
+  shadd(scan_temp, scan_temp, recv_klass, scan_temp, vte_scale);
+  ld(temp_itbl_klass, Address(scan_temp));
+  mv(holder_offset, zr);
+
+  // Initial checks:
+  //   - if (holder_klass != resolved_klass), go to "scan for resolved"
+  //   - if (itable[0] == holder_klass), shortcut to "holder found"
+  //   - if (itable[0] == 0), no such interface
+  bne(resolved_klass, holder_klass, L_loop_search_resolved_entry);
+  beq(holder_klass, temp_itbl_klass, L_holder_found);
+  beqz(temp_itbl_klass, L_no_such_interface);
+
+  // Loop: Look for holder_klass record in itable
+  //   do {
+  //     temp_itbl_klass = *(scan_temp += scan_step);
+  //     if (temp_itbl_klass == holder_klass) {
+  //       goto L_holder_found; // Found!
+  //     }
+  //   } while (temp_itbl_klass != 0);
+  //   goto L_no_such_interface // Not found.
+  Label L_search_holder;
+  bind(L_search_holder);
+    add(scan_temp, scan_temp, scan_step);
+    ld(temp_itbl_klass, Address(scan_temp));
+    beq(holder_klass, temp_itbl_klass, L_holder_found);
+    bnez(temp_itbl_klass, L_search_holder);
+
+  j(L_no_such_interface);
+
+  // Loop: Look for resolved_class record in itable
+  //   while (true) {
+  //     temp_itbl_klass = *(scan_temp += scan_step);
+  //     if (temp_itbl_klass == 0) {
+  //       goto L_no_such_interface;
+  //     }
+  //     if (temp_itbl_klass == resolved_klass) {
+  //        goto L_resolved_found;  // Found!
+  //     }
+  //     if (temp_itbl_klass == holder_klass) {
+  //        holder_offset = scan_temp;
+  //     }
+  //   }
+  //
+  Label L_loop_search_resolved;
+  bind(L_loop_search_resolved);
+    add(scan_temp, scan_temp, scan_step);
+    ld(temp_itbl_klass, Address(scan_temp));
+  bind(L_loop_search_resolved_entry);
+    beqz(temp_itbl_klass, L_no_such_interface);
+    beq(resolved_klass, temp_itbl_klass, L_resolved_found);
+    bne(holder_klass, temp_itbl_klass, L_loop_search_resolved);
+    mv(holder_offset, scan_temp);
+    j(L_loop_search_resolved);
+
+  // See if we already have a holder klass. If not, go and scan for it.
+  bind(L_resolved_found);
+  beqz(holder_offset, L_search_holder);
+  mv(scan_temp, holder_offset);
+
+  // Finally, scan_temp contains holder_klass vtable offset
+  bind(L_holder_found);
+  lwu(method_result, Address(scan_temp, ooffset_bytes - ioffset_bytes));
+  add(recv_klass, recv_klass, itable_index * wordSize + itmentry_off_bytes
+                              - vtable_start_offset_bytes - ioffset_bytes); // substract offsets to restore the original value of recv_klass
+  add(method_result, recv_klass, method_result);
+  ld(method_result, Address(method_result));
+}
+
 
 // ---- debugging ------------------------------------------------------------------------------
 

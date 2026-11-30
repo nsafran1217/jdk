@@ -3058,7 +3058,7 @@ void LinearScan::do_linear_scan() {
   NOT_PRODUCT(print_lir(2, "LIR after assignment of register numbers:"));
   NOT_PRODUCT(LinearScanStatistic::compute(this, _stat_after_asign));
 
-#ifndef RISCV
+#if !defined(RISCV) && !defined(MIPS64)  // MIPS64: cpu/mips is riscv-derived
   // Disable these optimizations on riscv temporarily, because it does not
   // work when the comparison operands are bound to branches or cmoves.
   { TIME_LINEAR_SCAN(timer_optimize_lir);
