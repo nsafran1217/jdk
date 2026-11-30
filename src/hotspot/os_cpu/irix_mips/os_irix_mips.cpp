@@ -259,7 +259,13 @@ bool PosixSignals::pd_hotspot_signal_handler(int sig, siginfo_t* info,
 }
 
 void os::Irix::init_thread_fpu_state(void) {
-  // Nothing to do
+  // IRIX starts processes with the FP control register's FS bit set (flush subnormal
+  // results to zero), which breaks Java's gradual underflow: 4.9E-324 parsed as 0.0
+  // (tools/gate/FINDINGS.md, FP). Clear it; threads created afterwards inherit it.
+  unsigned int fcsr;
+  __asm__ volatile("cfc1 %0, $31" : "=r"(fcsr));
+  fcsr &= ~0x01000000u;   // FPCSR_FLUSH_ZERO
+  __asm__ volatile("ctc1 %0, $31" : : "r"(fcsr));
 }
 
 ///////////////////////////////////////////////////////////////////////////////

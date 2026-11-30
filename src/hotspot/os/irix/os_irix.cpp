@@ -1275,6 +1275,10 @@ extern "C" {
 
 // this is called _after_ the global arguments have been parsed
 jint os::init_2(void) {
+  // The thread that creates the VM (the launcher's main thread) also needs gradual
+  // underflow (os_irix_<cpu>.cpp).
+  os::Irix::init_thread_fpu_state();
+
 
   // This could be set after os::Posix::init() but all platforms
   // have to set it the same so we have to mirror Solaris.
