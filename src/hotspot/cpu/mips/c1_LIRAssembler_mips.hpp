@@ -69,7 +69,8 @@ private:
     // li48 xmethod (4) + li48 $at; jr; nop (6)
     _call_stub_size = 10 * MacroAssembler::instruction_size,
     // See emit_exception_handler for detail
-    _exception_handler_size = DEBUG_ONLY(256) NOT_DEBUG(32), // or smaller
+    // far_call (li48 $t9; jalr; nop) + stop (break + 2 words) = 36 bytes in product builds
+    _exception_handler_size = DEBUG_ONLY(256) NOT_DEBUG(64),
     // See emit_deopt_handler for detail
     // la ra, pc (li48: 4) + far_jump (li48 $at; jr; nop: 6)
     _deopt_handler_size = 10 * MacroAssembler::instruction_size
