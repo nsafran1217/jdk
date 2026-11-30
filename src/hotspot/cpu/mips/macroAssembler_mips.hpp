@@ -160,6 +160,8 @@ class MacroAssembler : public Assembler {
   void call_VM_leaf(address entry_point, Register arg_0, Register arg_1, Register arg_2);
 
   void check_pending_exception();
+  // xheapbase = CompressedOops::base(), loaded at run time.
+  void reinit_heapbase();
 
  protected:
   virtual void call_VM_base(Register oop_result, Register java_thread, Register last_java_sp,
@@ -215,6 +217,167 @@ class MacroAssembler : public Assembler {
   void encode_heap_oop(Register d, Register s);
   void decode_heap_oop(Register d, Register s);
   void decode_heap_oop_not_null(Register d, Register s);
+
+
+  // ---- riscv's helper vocabulary --------------------------------------------------------
+  // The interpreter and stubs are ported from riscv; these give its helpers MIPS bodies
+  // with riscv's semantics: 64-bit unless the name ends in w (32-bit, result sign-extended,
+  // as Java ints are kept in registers here). Immediates and offsets of any size ($at).
+  // riscv's revb* (byte swaps for its little-endian loads of big-endian bytecode
+  // operands) have no counterpart: MIPS here is big-endian, so ported code drops them.
+
+  enum Membar_mask_bits {
+    StoreStore = 1 << 0,
+    LoadStore  = 1 << 1,
+    StoreLoad  = 1 << 2,
+    LoadLoad   = 1 << 3,
+    AnyAny     = LoadStore | StoreLoad | LoadLoad | StoreStore
+  };
+
+  void mv(Register rd, Register rs)                    { mov(rd, rs); }
+  void mv(Register rd, int64_t imm)                    { li(rd, imm); }
+  void mv(Register rd, address addr)                   { li48(rd, (int64_t)(uintptr_t)addr); }
+  void la(Register rd, address addr)                   { li48(rd, (int64_t)(uintptr_t)addr); }
+  void la(Register rd, const Address& adr)             { lea(rd, adr); }
+  void la(Register rd, Label& L);
+
+  void add(Register rd, Register rs1, Register rs2)    { daddu(rd, rs1, rs2); }
+  void sub(Register rd, Register rs1, Register rs2)    { dsubu(rd, rs1, rs2); }
+  void addw(Register rd, Register rs1, Register rs2)   { addu(rd, rs1, rs2); }
+  void subw(Register rd, Register rs1, Register rs2)   { subu(rd, rs1, rs2); }
+  void addi(Register rd, Register rs, int64_t imm)     { add_imm(rd, rs, imm); }
+  void subi(Register rd, Register rs, int64_t imm)     { add_imm(rd, rs, -imm); }
+  void addiw(Register rd, Register rs, int64_t imm)    { addw_imm(rd, rs, imm); }
+  void subiw(Register rd, Register rs, int64_t imm)    { addw_imm(rd, rs, -imm); }
+
+  void andr(Register rd, Register rs1, Register rs2)   { and_(rd, rs1, rs2); }
+  void orr(Register rd, Register rs1, Register rs2)    { or_(rd, rs1, rs2); }
+  void xorr(Register rd, Register rs1, Register rs2)   { xor_(rd, rs1, rs2); }
+  void andrw(Register rd, Register rs1, Register rs2)  { and_(rd, rs1, rs2); sll(rd, rd, 0); }
+  void orrw(Register rd, Register rs1, Register rs2)   { or_(rd, rs1, rs2); sll(rd, rd, 0); }
+  void xorrw(Register rd, Register rs1, Register rs2)  { xor_(rd, rs1, rs2); sll(rd, rd, 0); }
+  // Logical immediates: MIPS's are zero-extended 16 bits; anything else goes through $at
+  // (so riscv's sign-extended andi(rd, rs, -16) works too).
+  void andi(Register rd, Register rs, int64_t imm);
+  void ori(Register rd, Register rs, int64_t imm);
+  void xori(Register rd, Register rs, int64_t imm);
+
+  void slli(Register rd, Register rs, int sh)  { if (sh < 32) dsll(rd, rs, sh); else dsll32(rd, rs, sh - 32); }
+  void srli(Register rd, Register rs, int sh)  { if (sh < 32) dsrl(rd, rs, sh); else dsrl32(rd, rs, sh - 32); }
+  void srai(Register rd, Register rs, int sh)  { if (sh < 32) dsra(rd, rs, sh); else dsra32(rd, rs, sh - 32); }
+  void slliw(Register rd, Register rs, int sh) { Assembler::sll(rd, rs, sh); }
+  void srliw(Register rd, Register rs, int sh) { Assembler::srl(rd, rs, sh); }
+  void sraiw(Register rd, Register rs, int sh) { Assembler::sra(rd, rs, sh); }
+  void sll(Register rd, Register rs1, Register rs2)  { dsllv(rd, rs1, rs2); }
+  void srl(Register rd, Register rs1, Register rs2)  { dsrlv(rd, rs1, rs2); }
+  void sra(Register rd, Register rs1, Register rs2)  { dsrav(rd, rs1, rs2); }
+  void sllw(Register rd, Register rs1, Register rs2) { sllv(rd, rs1, rs2); }
+  void srlw(Register rd, Register rs1, Register rs2) { srlv(rd, rs1, rs2); }
+  void sraw(Register rd, Register rs1, Register rs2) { srav(rd, rs1, rs2); }
+  using Assembler::sll; using Assembler::srl; using Assembler::sra;
+
+  void mul(Register rd, Register rs1, Register rs2)  { dmult(rs1, rs2); mflo(rd); }
+  void mulw(Register rd, Register rs1, Register rs2) { Assembler::mult(rs1, rs2); mflo(rd); }
+  // Java division semantics are the callers' business (zero and MIN_VALUE / -1 checks).
+  void div(Register rd, Register rs1, Register rs2)  { ddiv(rs1, rs2); mflo(rd); }
+  void divw(Register rd, Register rs1, Register rs2) { Assembler::div(rs1, rs2); mflo(rd); }
+  void rem(Register rd, Register rs1, Register rs2)  { ddiv(rs1, rs2); mfhi(rd); }
+  void remw(Register rd, Register rs1, Register rs2) { Assembler::div(rs1, rs2); mfhi(rd); }
+
+  // rd = rs2 + (rs1 << shamt)
+  void shadd(Register rd, Register rs1, Register rs2, Register tmp, int shamt) {
+    assert_different_registers(tmp, rs2);
+    slli(tmp, rs1, shamt);
+    daddu(rd, rs2, tmp);
+  }
+  // rd = rs & (1 << bit)
+  void test_bit(Register rd, Register rs, int bit) {
+    if (bit < 16) { Assembler::andi(rd, rs, 1 << bit); }
+    else { srli(rd, rs, bit); Assembler::andi(rd, rd, 1); }
+  }
+  void sext(Register rd, Register rs, int bits) {
+    switch (bits) {
+      case 32: sext_w(rd, rs); break;
+      case 16: sext_h(rd, rs); break;
+      case 8:  sext_b(rd, rs); break;
+      default: slli(rd, rs, 64 - bits); srai(rd, rd, 64 - bits);
+    }
+  }
+  void zext(Register rd, Register rs, int bits) {
+    switch (bits) {
+      case 32: zext_w(rd, rs); break;
+      case 16: zext_h(rd, rs); break;
+      case 8:  zext_b(rd, rs); break;
+      default: slli(rd, rs, 64 - bits); srli(rd, rd, 64 - bits);
+    }
+  }
+
+  // Loads and stores through an Address of any offset.
+  void ld(Register rd, const Address& a)  { Assembler::ld(rd, legitimize(a)); }
+  void lw(Register rd, const Address& a)  { Assembler::lw(rd, legitimize(a)); }
+  void lwu(Register rd, const Address& a) { Assembler::lwu(rd, legitimize(a)); }
+  void lh(Register rd, const Address& a)  { Assembler::lh(rd, legitimize(a)); }
+  void lhu(Register rd, const Address& a) { Assembler::lhu(rd, legitimize(a)); }
+  void lb(Register rd, const Address& a)  { Assembler::lb(rd, legitimize(a)); }
+  void lbu(Register rd, const Address& a) { Assembler::lbu(rd, legitimize(a)); }
+  void sd(Register rs, const Address& a)  { Assembler::sd(rs, legitimize(a)); }
+  void sw(Register rs, const Address& a)  { Assembler::sw(rs, legitimize(a)); }
+  void sh(Register rs, const Address& a)  { Assembler::sh(rs, legitimize(a)); }
+  void sb(Register rs, const Address& a)  { Assembler::sb(rs, legitimize(a)); }
+  void fld(FloatRegister fd, const Address& a) { Assembler::ldc1(fd, legitimize(a)); }
+  void flw(FloatRegister fd, const Address& a) { Assembler::lwc1(fd, legitimize(a)); }
+  void fsd(FloatRegister fs, const Address& a) { Assembler::sdc1(fs, legitimize(a)); }
+  void fsw(FloatRegister fs, const Address& a) { Assembler::swc1(fs, legitimize(a)); }
+  void load_unsigned_byte(Register rd, const Address& a)  { lbu(rd, a); }
+  void load_signed_byte(Register rd, const Address& a)    { lb(rd, a); }
+  void load_unsigned_short(Register rd, const Address& a) { lhu(rd, a); }
+  void load_signed_short(Register rd, const Address& a)   { lh(rd, a); }
+
+  // Branch and jump forms
+  void j(address dest)   { far_jump(dest); }
+  void jr(Register rs)   { Assembler::jr(rs); }
+  void ebreak()          { break_(0); }
+
+  // Push and pop on the native stack (sp), keeping it 16-byte aligned.
+  int push_reg(RegSet regs, Register stack);
+  int pop_reg(RegSet regs, Register stack);
+
+  // FP moves and arithmetic, riscv names
+  void fmv_d(FloatRegister fd, FloatRegister fs) { if (fd != fs) mov_d(fd, fs); }
+  void fmv_s(FloatRegister fd, FloatRegister fs) { if (fd != fs) mov_s(fd, fs); }
+  void fmv_d_x(FloatRegister fd, Register rs)    { dmtc1(rs, fd); }
+  void fmv_w_x(FloatRegister fd, Register rs)    { mtc1(rs, fd); }
+  void fmv_x_d(Register rd, FloatRegister fs)    { dmfc1(rd, fs); }
+  void fmv_x_w(Register rd, FloatRegister fs)    { mfc1(rd, fs); }
+  void fadd_s(FloatRegister fd, FloatRegister a, FloatRegister b) { add_s(fd, a, b); }
+  void fadd_d(FloatRegister fd, FloatRegister a, FloatRegister b) { add_d(fd, a, b); }
+  void fsub_s(FloatRegister fd, FloatRegister a, FloatRegister b) { sub_s(fd, a, b); }
+  void fsub_d(FloatRegister fd, FloatRegister a, FloatRegister b) { sub_d(fd, a, b); }
+  void fmul_s(FloatRegister fd, FloatRegister a, FloatRegister b) { mul_s(fd, a, b); }
+  void fmul_d(FloatRegister fd, FloatRegister a, FloatRegister b) { mul_d(fd, a, b); }
+  void fdiv_s(FloatRegister fd, FloatRegister a, FloatRegister b) { div_s(fd, a, b); }
+  void fdiv_d(FloatRegister fd, FloatRegister a, FloatRegister b) { div_d(fd, a, b); }
+  void fneg_s(FloatRegister fd, FloatRegister fs) { neg_s(fd, fs); }
+  void fneg_d(FloatRegister fd, FloatRegister fs) { neg_d(fd, fs); }
+  void fabs_d(FloatRegister fd, FloatRegister fs) { abs_d(fd, fs); }
+  void fsqrt_d(FloatRegister fd, FloatRegister fs) { sqrt_d(fd, fs); }
+  void fcvt_s_d(FloatRegister fd, FloatRegister fs) { cvt_s_d(fd, fs); }
+  void fcvt_d_s(FloatRegister fd, FloatRegister fs) { cvt_d_s(fd, fs); }
+  // int/long -> float/double: the integer is in a GPR
+  void fcvt_s_w(FloatRegister fd, Register rs) { mtc1(rs, fd);  cvt_s_w(fd, fd); }
+  void fcvt_d_w(FloatRegister fd, Register rs) { mtc1(rs, fd);  cvt_d_w(fd, fd); }
+  void fcvt_s_l(FloatRegister fd, Register rs) { dmtc1(rs, fd); cvt_s_l(fd, fd); }
+  void fcvt_d_l(FloatRegister fd, Register rs) { dmtc1(rs, fd); cvt_d_l(fd, fd); }
+  // float/double -> int/long with Java semantics (NaN -> 0, saturating); macroAssembler_mips.cpp
+  void fcvt_w_s_safe(Register rd, FloatRegister fs, Register tmp = t0);
+  void fcvt_w_d_safe(Register rd, FloatRegister fs, Register tmp = t0);
+  void fcvt_l_s_safe(Register rd, FloatRegister fs, Register tmp = t0);
+  void fcvt_l_d_safe(Register rd, FloatRegister fs, Register tmp = t0);
+  // Java fcmpl/fcmpg/dcmpl/dcmpg: result = -1, 0 or 1 (unordered_result for NaN)
+  void float_compare(Register result, FloatRegister a, FloatRegister b, int unordered_result);
+  void double_compare(Register result, FloatRegister a, FloatRegister b, int unordered_result);
+  // lcmp: result = -1, 0 or 1
+  void cmp_l2i(Register dst, Register src1, Register src2, Register tmp = t0);
 
   // ---- debugging -----------------------------------------------------------------------------------
   // stop(): a break instruction followed by the message's address (the signal handler

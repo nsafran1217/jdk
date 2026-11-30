@@ -206,8 +206,15 @@ void MacroAssembler::set_last_Java_frame(Register last_java_sp, Register last_ja
 
 void MacroAssembler::set_last_Java_frame(Register last_java_sp, Register last_java_fp,
                                          Label& L, Register tmp) {
-  guarantee(L.is_bound(), "set_last_Java_frame: the pc label must be bound");
-  set_last_Java_frame(last_java_sp, last_java_fp, code()->insts()->start() + L.loc_pos(), tmp);
+  if (L.is_bound()) {
+    set_last_Java_frame(last_java_sp, last_java_fp, code()->insts()->start() + L.loc_pos(), tmp);
+    return;
+  }
+  // The li48 is patched with the label's address when it binds (Assembler::patch_branch).
+  L.add_patch_at(code(), locator());
+  li48(tmp, (int64_t)(uintptr_t)pc());
+  sd(tmp, Address(xthread, in_bytes(JavaThread::frame_anchor_offset() + JavaFrameAnchor::last_Java_pc_offset())));
+  set_last_Java_frame(last_java_sp, last_java_fp, (address)nullptr, tmp);
 }
 
 void MacroAssembler::reset_last_Java_frame(bool clear_fp) {
@@ -218,32 +225,206 @@ void MacroAssembler::reset_last_Java_frame(bool clear_fp) {
   sd(zr, Address(xthread, JavaThread::last_Java_pc_offset()));
 }
 
-// ---- calls into the VM (M1-2) ---------------------------------------------------------
+// ---- calls into the VM ------------------------------------------------------------------
+//
+// riscv's protocol: c_rarg0 = thread, the frame anchor records sp, fp and the call's return
+// address, and on return a pending exception goes to StubRoutines::forward_exception_entry.
 
-void MacroAssembler::call_VM(Register oop_result, address entry_point, bool check_exceptions) { Unimplemented(); }
-void MacroAssembler::call_VM(Register oop_result, address entry_point, Register arg_1, bool check_exceptions) { Unimplemented(); }
-void MacroAssembler::call_VM(Register oop_result, address entry_point, Register arg_1, Register arg_2, bool check_exceptions) { Unimplemented(); }
-void MacroAssembler::call_VM(Register oop_result, address entry_point, Register arg_1, Register arg_2, Register arg_3, bool check_exceptions) { Unimplemented(); }
-void MacroAssembler::call_VM(Register oop_result, Register last_java_sp, address entry_point, int number_of_arguments, bool check_exceptions) { Unimplemented(); }
-void MacroAssembler::call_VM(Register oop_result, Register last_java_sp, address entry_point, Register arg_1, bool check_exceptions) { Unimplemented(); }
-void MacroAssembler::call_VM(Register oop_result, Register last_java_sp, address entry_point, Register arg_1, Register arg_2, bool check_exceptions) { Unimplemented(); }
-void MacroAssembler::call_VM(Register oop_result, Register last_java_sp, address entry_point, Register arg_1, Register arg_2, Register arg_3, bool check_exceptions) { Unimplemented(); }
-void MacroAssembler::get_vm_result_oop(Register oop_result, Register java_thread) { Unimplemented(); }
-void MacroAssembler::get_vm_result_metadata(Register metadata_result, Register java_thread) { Unimplemented(); }
-void MacroAssembler::super_call_VM_leaf(address entry_point) { Unimplemented(); }
-void MacroAssembler::super_call_VM_leaf(address entry_point, Register arg_0) { Unimplemented(); }
-void MacroAssembler::super_call_VM_leaf(address entry_point, Register arg_0, Register arg_1) { Unimplemented(); }
-void MacroAssembler::super_call_VM_leaf(address entry_point, Register arg_0, Register arg_1, Register arg_2) { Unimplemented(); }
-void MacroAssembler::super_call_VM_leaf(address entry_point, Register arg_0, Register arg_1, Register arg_2, Register arg_3) { Unimplemented(); }
-void MacroAssembler::call_VM_leaf(address entry_point, int number_of_arguments) { Unimplemented(); }
-void MacroAssembler::call_VM_leaf(address entry_point, Register arg_0) { Unimplemented(); }
-void MacroAssembler::call_VM_leaf(address entry_point, Register arg_0, Register arg_1) { Unimplemented(); }
-void MacroAssembler::call_VM_leaf(address entry_point, Register arg_0, Register arg_1, Register arg_2) { Unimplemented(); }
-void MacroAssembler::check_pending_exception() { Unimplemented(); }
+static void pass_arg0(MacroAssembler* masm, Register arg) { if (c_rarg0 != arg) masm->mov(c_rarg0, arg); }
+static void pass_arg1(MacroAssembler* masm, Register arg) { if (c_rarg1 != arg) masm->mov(c_rarg1, arg); }
+static void pass_arg2(MacroAssembler* masm, Register arg) { if (c_rarg2 != arg) masm->mov(c_rarg2, arg); }
+static void pass_arg3(MacroAssembler* masm, Register arg) { if (c_rarg3 != arg) masm->mov(c_rarg3, arg); }
+
+void MacroAssembler::call_VM_helper(Register oop_result, address entry_point, int number_of_arguments, bool check_exceptions) {
+  call_VM_base(oop_result, noreg, noreg, entry_point, number_of_arguments, check_exceptions);
+}
+
+void MacroAssembler::call_VM(Register oop_result, address entry_point, bool check_exceptions) {
+  call_VM_helper(oop_result, entry_point, 0, check_exceptions);
+}
+
+void MacroAssembler::call_VM(Register oop_result, address entry_point, Register arg_1, bool check_exceptions) {
+  pass_arg1(this, arg_1);
+  call_VM_helper(oop_result, entry_point, 1, check_exceptions);
+}
+
+void MacroAssembler::call_VM(Register oop_result, address entry_point, Register arg_1, Register arg_2, bool check_exceptions) {
+  assert_different_registers(arg_1, c_rarg2);
+  pass_arg2(this, arg_2);
+  pass_arg1(this, arg_1);
+  call_VM_helper(oop_result, entry_point, 2, check_exceptions);
+}
+
+void MacroAssembler::call_VM(Register oop_result, address entry_point, Register arg_1, Register arg_2, Register arg_3, bool check_exceptions) {
+  assert_different_registers(arg_1, c_rarg2, c_rarg3);
+  assert_different_registers(arg_2, c_rarg3);
+  pass_arg3(this, arg_3);
+  pass_arg2(this, arg_2);
+  pass_arg1(this, arg_1);
+  call_VM_helper(oop_result, entry_point, 3, check_exceptions);
+}
+
+void MacroAssembler::call_VM(Register oop_result, Register last_java_sp, address entry_point, int number_of_arguments, bool check_exceptions) {
+  call_VM_base(oop_result, xthread, last_java_sp, entry_point, number_of_arguments, check_exceptions);
+}
+
+void MacroAssembler::call_VM(Register oop_result, Register last_java_sp, address entry_point, Register arg_1, bool check_exceptions) {
+  pass_arg1(this, arg_1);
+  call_VM(oop_result, last_java_sp, entry_point, 1, check_exceptions);
+}
+
+void MacroAssembler::call_VM(Register oop_result, Register last_java_sp, address entry_point, Register arg_1, Register arg_2, bool check_exceptions) {
+  assert_different_registers(arg_1, c_rarg2);
+  pass_arg2(this, arg_2);
+  pass_arg1(this, arg_1);
+  call_VM(oop_result, last_java_sp, entry_point, 2, check_exceptions);
+}
+
+void MacroAssembler::call_VM(Register oop_result, Register last_java_sp, address entry_point, Register arg_1, Register arg_2, Register arg_3, bool check_exceptions) {
+  assert_different_registers(arg_1, c_rarg2, c_rarg3);
+  assert_different_registers(arg_2, c_rarg3);
+  pass_arg3(this, arg_3);
+  pass_arg2(this, arg_2);
+  pass_arg1(this, arg_1);
+  call_VM(oop_result, last_java_sp, entry_point, 3, check_exceptions);
+}
+
 void MacroAssembler::call_VM_base(Register oop_result, Register java_thread, Register last_java_sp,
-                                  address entry_point, int number_of_arguments, bool check_exceptions) { Unimplemented(); }
-void MacroAssembler::call_VM_leaf_base(address entry_point, int number_of_arguments, Label* retaddr) { Unimplemented(); }
-void MacroAssembler::call_VM_helper(Register oop_result, address entry_point, int number_of_arguments, bool check_exceptions) { Unimplemented(); }
+                                  address entry_point, int number_of_arguments, bool check_exceptions) {
+  if (!java_thread->is_valid()) {
+    java_thread = xthread;
+  }
+  if (!last_java_sp->is_valid()) {
+    last_java_sp = esp;
+  }
+  assert(number_of_arguments >= 0, "cannot have negative number of arguments");
+  assert(java_thread == xthread, "unexpected register");
+  assert(java_thread != oop_result, "cannot use the same register for java_thread & oop_result");
+  assert(last_java_sp != fp, "cannot use fp for last_java_sp");
+
+  // the thread becomes the first argument of the C function
+  mov(c_rarg0, java_thread);
+
+  // set last Java frame before call; its pc is the call's return address
+  Label l;
+  set_last_Java_frame(last_java_sp, fp, l, t0);
+
+  MacroAssembler::call_VM_leaf_base(entry_point, number_of_arguments, &l);
+
+  // reset last Java frame; only the interpreter should have to clear fp
+  reset_last_Java_frame(true);
+
+  check_and_handle_popframe(java_thread);
+  check_and_handle_earlyret(java_thread);
+
+  if (check_exceptions) {
+    Label ok;
+    ld(t0, Address(java_thread, in_bytes(Thread::pending_exception_offset())));
+    beqz(t0, ok);
+    far_jump(StubRoutines::forward_exception_entry());
+    bind(ok);
+  }
+
+  if (oop_result->is_valid()) {
+    get_vm_result_oop(oop_result, java_thread);
+  }
+}
+
+// N64 has no argument home area, so a leaf call needs no stack adjustment. Everything the
+// VM keeps across calls is in callee-saved registers ($s0-$s7).
+void MacroAssembler::call_VM_leaf_base(address entry_point, int number_of_arguments, Label* retaddr) {
+  call_c(entry_point);
+  if (retaddr != nullptr) {
+    bind(*retaddr);
+  }
+}
+
+void MacroAssembler::call_VM_leaf(address entry_point, int number_of_arguments) {
+  call_VM_leaf_base(entry_point, number_of_arguments);
+}
+
+void MacroAssembler::call_VM_leaf(address entry_point, Register arg_0) {
+  pass_arg0(this, arg_0);
+  call_VM_leaf_base(entry_point, 1);
+}
+
+void MacroAssembler::call_VM_leaf(address entry_point, Register arg_0, Register arg_1) {
+  assert_different_registers(arg_1, c_rarg0);
+  pass_arg0(this, arg_0);
+  pass_arg1(this, arg_1);
+  call_VM_leaf_base(entry_point, 2);
+}
+
+void MacroAssembler::call_VM_leaf(address entry_point, Register arg_0, Register arg_1, Register arg_2) {
+  assert_different_registers(arg_1, c_rarg0);
+  assert_different_registers(arg_2, c_rarg0, c_rarg1);
+  pass_arg0(this, arg_0);
+  pass_arg1(this, arg_1);
+  pass_arg2(this, arg_2);
+  call_VM_leaf_base(entry_point, 3);
+}
+
+void MacroAssembler::super_call_VM_leaf(address entry_point) {
+  MacroAssembler::call_VM_leaf_base(entry_point, 0);
+}
+
+void MacroAssembler::super_call_VM_leaf(address entry_point, Register arg_0) {
+  pass_arg0(this, arg_0);
+  MacroAssembler::call_VM_leaf_base(entry_point, 1);
+}
+
+void MacroAssembler::super_call_VM_leaf(address entry_point, Register arg_0, Register arg_1) {
+  assert_different_registers(arg_0, c_rarg1);
+  pass_arg1(this, arg_1);
+  pass_arg0(this, arg_0);
+  MacroAssembler::call_VM_leaf_base(entry_point, 2);
+}
+
+void MacroAssembler::super_call_VM_leaf(address entry_point, Register arg_0, Register arg_1, Register arg_2) {
+  assert_different_registers(arg_0, c_rarg1, c_rarg2);
+  assert_different_registers(arg_1, c_rarg2);
+  pass_arg2(this, arg_2);
+  pass_arg1(this, arg_1);
+  pass_arg0(this, arg_0);
+  MacroAssembler::call_VM_leaf_base(entry_point, 3);
+}
+
+void MacroAssembler::super_call_VM_leaf(address entry_point, Register arg_0, Register arg_1, Register arg_2, Register arg_3) {
+  assert_different_registers(arg_0, c_rarg1, c_rarg2, c_rarg3);
+  assert_different_registers(arg_1, c_rarg2, c_rarg3);
+  assert_different_registers(arg_2, c_rarg3);
+  pass_arg3(this, arg_3);
+  pass_arg2(this, arg_2);
+  pass_arg1(this, arg_1);
+  pass_arg0(this, arg_0);
+  MacroAssembler::call_VM_leaf_base(entry_point, 4);
+}
+
+void MacroAssembler::get_vm_result_oop(Register oop_result, Register java_thread) {
+  ld(oop_result, Address(java_thread, JavaThread::vm_result_oop_offset()));
+  sd(zr, Address(java_thread, JavaThread::vm_result_oop_offset()));
+  verify_oop_msg(oop_result, "broken oop in call_VM_base");
+}
+
+void MacroAssembler::get_vm_result_metadata(Register metadata_result, Register java_thread) {
+  ld(metadata_result, Address(java_thread, JavaThread::vm_result_metadata_offset()));
+  sd(zr, Address(java_thread, JavaThread::vm_result_metadata_offset()));
+}
+
+void MacroAssembler::check_pending_exception() {
+  Label ok;
+  ld(t0, Address(xthread, in_bytes(Thread::pending_exception_offset())));
+  beqz(t0, ok);
+  far_jump(StubRoutines::forward_exception_entry());
+  bind(ok);
+}
+
+void MacroAssembler::reinit_heapbase() {
+  if (UseCompressedOops) {
+    li48(xheapbase, (int64_t)(uintptr_t)CompressedOops::base_addr());
+    ld(xheapbase, Address(xheapbase, 0));
+  }
+}
 
 // ---- stack banging and null checks ----------------------------------------------------
 
@@ -311,6 +492,174 @@ void MacroAssembler::encode_klass_not_null(Register dst, Register src) { Unimple
 void MacroAssembler::encode_heap_oop(Register d, Register s) { Unimplemented(); }
 void MacroAssembler::decode_heap_oop(Register d, Register s) { Unimplemented(); }
 void MacroAssembler::decode_heap_oop_not_null(Register d, Register s) { Unimplemented(); }
+
+// ---- riscv's helper vocabulary (macroAssembler_mips.hpp) ----------------------------------
+
+void MacroAssembler::la(Register rd, Label& L) {
+  if (L.is_bound()) {
+    li48(rd, (int64_t)(uintptr_t)(code()->insts()->start() + L.loc_pos()));
+  } else {
+    // patched when L binds (Assembler::patch_branch handles li48)
+    L.add_patch_at(code(), locator());
+    li48(rd, (int64_t)(uintptr_t)pc());
+  }
+}
+
+#define MIPS_LOGIC_IMM(name, regform)                                     \
+  void MacroAssembler::name(Register rd, Register rs, int64_t imm) {      \
+    if (is_uimm16(imm)) {                                                 \
+      Assembler::name(rd, rs, imm);                                       \
+    } else {                                                              \
+      assert(rs != rscratch, #name " uses $at");                          \
+      li(rscratch, imm);                                                  \
+      regform(rd, rs, rscratch);                                          \
+    }                                                                     \
+  }
+MIPS_LOGIC_IMM(andi, and_)
+MIPS_LOGIC_IMM(ori,  or_)
+MIPS_LOGIC_IMM(xori, xor_)
+#undef MIPS_LOGIC_IMM
+
+// riscv's layout: the registers in ascending order from the new stack top, padded to an
+// even count so the stack stays 16-byte aligned.
+int MacroAssembler::push_reg(RegSet regset, Register stack) {
+  int count = regset.size();
+  if (count == 0) {
+    return 0;
+  }
+  int offset = is_even(count) ? 0 : wordSize;
+  add_imm(stack, stack, -(count * wordSize + offset));
+  int i = 0;
+  for (RegSetIterator<Register> it = regset.begin(); *it != noreg; ++it, ++i) {
+    sd(*it, Address(stack, offset + i * wordSize));
+  }
+  return count;
+}
+
+int MacroAssembler::pop_reg(RegSet regset, Register stack) {
+  int count = regset.size();
+  if (count == 0) {
+    return 0;
+  }
+  int offset = is_even(count) ? 0 : wordSize;
+  int i = 0;
+  for (RegSetIterator<Register> it = regset.begin(); *it != noreg; ++it, ++i) {
+    ld(*it, Address(stack, offset + i * wordSize));
+  }
+  add_imm(stack, stack, count * wordSize + offset);
+  return count;
+}
+
+// Java f2i/d2i/f2l/d2l. MIPS trunc returns the largest positive integer for every invalid
+// input (NaN, either overflow); Java wants NaN -> 0 and negative overflow -> MIN_VALUE.
+void MacroAssembler::fcvt_w_s_safe(Register rd, FloatRegister fs, Register tmp) {
+  Label done, not_nan;
+  trunc_w_s(fscratch, fs);
+  mfc1(rd, fscratch);
+  li(tmp, max_jint);
+  bne(rd, tmp, done);
+  c_s(mips::fc_un, fs, fs);
+  bc1f(not_nan);
+  mov(rd, zr);
+  b(done);
+  bind(not_nan);
+  mtc1(zr, fscratch);
+  c_s(mips::fc_olt, fs, fscratch);
+  bc1f(done);
+  li(rd, min_jint);
+  bind(done);
+}
+
+void MacroAssembler::fcvt_w_d_safe(Register rd, FloatRegister fs, Register tmp) {
+  Label done, not_nan;
+  trunc_w_d(fscratch, fs);
+  mfc1(rd, fscratch);
+  li(tmp, max_jint);
+  bne(rd, tmp, done);
+  c_d(mips::fc_un, fs, fs);
+  bc1f(not_nan);
+  mov(rd, zr);
+  b(done);
+  bind(not_nan);
+  dmtc1(zr, fscratch);
+  c_d(mips::fc_olt, fs, fscratch);
+  bc1f(done);
+  li(rd, min_jint);
+  bind(done);
+}
+
+void MacroAssembler::fcvt_l_s_safe(Register rd, FloatRegister fs, Register tmp) {
+  Label done, not_nan;
+  trunc_l_s(fscratch, fs);
+  dmfc1(rd, fscratch);
+  li(tmp, max_jlong);
+  bne(rd, tmp, done);
+  c_s(mips::fc_un, fs, fs);
+  bc1f(not_nan);
+  mov(rd, zr);
+  b(done);
+  bind(not_nan);
+  mtc1(zr, fscratch);
+  c_s(mips::fc_olt, fs, fscratch);
+  bc1f(done);
+  li(rd, min_jlong);
+  bind(done);
+}
+
+void MacroAssembler::fcvt_l_d_safe(Register rd, FloatRegister fs, Register tmp) {
+  Label done, not_nan;
+  trunc_l_d(fscratch, fs);
+  dmfc1(rd, fscratch);
+  li(tmp, max_jlong);
+  bne(rd, tmp, done);
+  c_d(mips::fc_un, fs, fs);
+  bc1f(not_nan);
+  mov(rd, zr);
+  b(done);
+  bind(not_nan);
+  dmtc1(zr, fscratch);
+  c_d(mips::fc_olt, fs, fscratch);
+  bc1f(done);
+  li(rd, min_jlong);
+  bind(done);
+}
+
+void MacroAssembler::float_compare(Register result, FloatRegister a, FloatRegister b, int unordered_result) {
+  Label done;
+  c_s(mips::fc_eq, a, b);
+  mov(result, zr);
+  bc1t(done);
+  c_s(mips::fc_olt, a, b);
+  li(result, -1);
+  bc1t(done);
+  c_s(mips::fc_olt, b, a);
+  li(result, 1);
+  bc1t(done);
+  li(result, unordered_result);
+  bind(done);
+}
+
+void MacroAssembler::double_compare(Register result, FloatRegister a, FloatRegister b, int unordered_result) {
+  Label done;
+  c_d(mips::fc_eq, a, b);
+  mov(result, zr);
+  bc1t(done);
+  c_d(mips::fc_olt, a, b);
+  li(result, -1);
+  bc1t(done);
+  c_d(mips::fc_olt, b, a);
+  li(result, 1);
+  bc1t(done);
+  li(result, unordered_result);
+  bind(done);
+}
+
+void MacroAssembler::cmp_l2i(Register dst, Register src1, Register src2, Register tmp) {
+  assert_different_registers(tmp, src1, src2);
+  slt(tmp, src1, src2);
+  slt(dst, src2, src1);
+  dsubu(dst, dst, tmp);
+}
 
 // ---- debugging ------------------------------------------------------------------------------
 

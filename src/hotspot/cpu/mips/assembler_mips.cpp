@@ -26,7 +26,12 @@
 
 // The target of the branch or jump at 'branch'.
 address Assembler::branch_target(address branch) {
-  mips::insn_t insn = *(mips::insn_t*)branch;
+  mips::insn_t* p = (mips::insn_t*)branch;
+  mips::insn_t insn = *p;
+  if ((insn >> 26) == mips::op_lui) {
+    int64_t hi = (int16_t)(p[0] & 0xffff);
+    return (address)((hi << 32) | (int64_t)(p[1] & 0xffff) << 16 | (int64_t)(p[3] & 0xffff));
+  }
   if (mips::IsJType(insn)) {
     uintptr_t region = (uintptr_t)(branch + instruction_size) & ~(uintptr_t)0x0fffffff;
     return (address)(region | (uintptr_t)(insn & 0x3ffffff) << 2);
@@ -37,6 +42,14 @@ address Assembler::branch_target(address branch) {
 void Assembler::patch_branch(address branch, address target) {
   mips::insn_t* p = (mips::insn_t*)branch;
   mips::insn_t insn = *p;
+  if ((insn >> 26) == mips::op_lui) {
+    // An li48 materializing a label's address (MacroAssembler::set_last_Java_frame).
+    int64_t v = (int64_t)(uintptr_t)target;
+    p[0] = (p[0] & 0xffff0000u) | (mips::insn_t)((v >> 32) & 0xffff);
+    p[1] = (p[1] & 0xffff0000u) | (mips::insn_t)((v >> 16) & 0xffff);
+    p[3] = (p[3] & 0xffff0000u) | (mips::insn_t)(v & 0xffff);
+    return;
+  }
   if (mips::IsJType(insn)) {
     guarantee((((uintptr_t)(branch + instruction_size)) & ~(uintptr_t)0x0fffffff) ==
               (((uintptr_t)target) & ~(uintptr_t)0x0fffffff), "j/jal target outside the 256 MB region");

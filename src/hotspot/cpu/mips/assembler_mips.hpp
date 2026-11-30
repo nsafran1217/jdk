@@ -83,6 +83,13 @@ constexpr Register xcpool    = r21;   // ConstantPoolCache
 constexpr Register xheapbase = r22;   // compressed oops base
 constexpr Register xmethod   = r23;   // current Method*
 
+// Calls into interpreted code pass the caller's sp here (riscv's x19_sender_sp).
+constexpr Register rsender_sp = t8;
+
+// Exceptions in flight: the oop and the throwing pc (riscv's x10 and x13).
+constexpr Register exception_oop_reg = v0;
+constexpr Register exception_pc_reg  = v1;
+
 // The interpreter's top-of-stack cache (TosState): the C return registers.
 constexpr Register      Rtos = v0;
 constexpr FloatRegister Ftos = f0;
