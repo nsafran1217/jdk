@@ -322,6 +322,36 @@ getPlatformTimeZoneID()
     return tz;
 }
 
+#elif defined(IRIX)
+/* IRIX keeps the system default time zone as a "TZ=..." line in /etc/TIMEZONE. */
+static const char *ETC_TIMEZONE_FILE = "/etc/TIMEZONE";
+
+static char *
+getPlatformTimeZoneID()
+{
+    FILE *fp;
+    char *tz = NULL;
+    const char *tz_key = "TZ=";
+    char line[256];
+    size_t tz_key_len = strlen(tz_key);
+
+    if ((fp = fopen(ETC_TIMEZONE_FILE, "r")) != NULL) {
+        while (fgets(line, sizeof(line), fp) != NULL) {
+            char *p = strchr(line, '\n');
+            if (p != NULL) {
+                *p = '\0';
+            }
+            if (0 == strncmp(line, tz_key, tz_key_len)) {
+                tz = strdup(line + tz_key_len);
+                break;
+            }
+        }
+        (void) fclose(fp);
+    }
+
+    return tz;
+}
+
 #elif defined(_AIX)
 static const char *ETC_ENVIRONMENT_FILE = "/etc/environment";
 
@@ -536,8 +566,9 @@ getGMTOffsetID()
     }
 #endif
 
-#if defined(_AIX)
-    // strftime() with "%z" does not return ISO 8601 format by AIX default.
+#if defined(_AIX) || defined(IRIX)
+    // strftime() with "%z" does not return ISO 8601 format by AIX default
+    // (IRIX's has no %z).
     // XPG_SUS_ENV=ON environment variable is required.
     // But Hotspot does not support XPG_SUS_ENV=ON.
     // Ignore daylight saving settings to calculate current time difference

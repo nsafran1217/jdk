@@ -44,7 +44,9 @@
 #include <signal.h>
 #include <string.h>
 
+#ifndef IRIX
 #include <spawn.h>
+#endif
 
 #include "childproc.h"
 
@@ -486,8 +488,8 @@ static int copystrings(char *buf, int offset, const char * const *arg) {
 __attribute_noinline__
 #endif
 
-/* vfork(2) is deprecated on Darwin */
-#ifndef __APPLE__
+/* vfork(2) is deprecated on Darwin, and IRIX has none */
+#if !defined(__APPLE__) && !defined(IRIX)
 static pid_t
 vforkChild(ChildStuff *c) {
     volatile pid_t resultPid;
@@ -582,7 +584,17 @@ spawnChild(JNIEnv *env, jobject process, ChildStuff *c, const char *helperpath) 
         }
     }
 
+#ifdef IRIX
+    /* No posix_spawn(3) on IRIX: fork and exec the helper. */
+    resultPid = fork();
+    if (resultPid == 0) {
+        execve(helperpath, (char * const *) hlpargs, environ);
+        _exit(127);
+    }
+    rval = (resultPid < 0) ? errno : 0;
+#else
     rval = posix_spawn(&resultPid, helperpath, 0, 0, (char * const *) hlpargs, environ);
+#endif
 
     if (rval != 0) {
         return -1;
@@ -652,8 +664,8 @@ spawnChild(JNIEnv *env, jobject process, ChildStuff *c, const char *helperpath) 
 static pid_t
 startChild(JNIEnv *env, jobject process, ChildStuff *c, const char *helperpath) {
     switch (c->mode) {
-/* vfork(2) is deprecated on Darwin*/
-      #ifndef __APPLE__
+/* vfork(2) is deprecated on Darwin, and IRIX has none */
+      #if !defined(__APPLE__) && !defined(IRIX)
       case MODE_VFORK:
         return vforkChild(c);
       #endif

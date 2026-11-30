@@ -42,6 +42,9 @@
 #define JAVA_DLL "libjava.so"
 #ifdef AIX
 #define LD_LIBRARY_PATH "LIBPATH"
+#elif defined(IRIX)
+/* N64 rld searches LD_LIBRARY64_PATH (and ignores LD_LIBRARY_PATH when it is set). */
+#define LD_LIBRARY_PATH "LD_LIBRARY64_PATH"
 #else
 #define LD_LIBRARY_PATH "LD_LIBRARY_PATH"
 #endif
@@ -223,6 +226,12 @@ RequiresSetenv(const char *jvmpath) {
 
 #ifdef AIX
     /* We always have to set the LIBPATH on AIX because ld doesn't support $ORIGIN. */
+    return JNI_TRUE;
+#endif
+
+#ifdef IRIX
+    /* IRIX rld has no $ORIGIN either: the JDK's libraries find each other (libnio needs
+       libnet, ...) through LD_LIBRARY64_PATH. */
     return JNI_TRUE;
 #endif
 
