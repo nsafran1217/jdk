@@ -681,6 +681,16 @@ CallJavaMainInNewThread(jlong stack_size, void* args) {
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
     size_t adjusted_stack_size;
 
+#ifdef IRIX
+    /* libpthread puts stacks up to 320K in the malloc heap, where the VM cannot find
+       their bounds (os_irix_zero.cpp, current_stack_base_and_size). Its default is 144K. */
+    if (stack_size == 0) {
+        stack_size = 1024 * 1024;
+    } else if (stack_size <= 320 * 1024) {
+        stack_size = 320 * 1024 + 16 * 1024;
+    }
+#endif
+
     if (stack_size > 0) {
         if (pthread_attr_setstacksize(&attr, stack_size) == EINVAL) {
             // System may require stack size to be multiple of page size
