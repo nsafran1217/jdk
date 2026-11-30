@@ -57,6 +57,11 @@ void NativeInstruction::set_li48_value(int offset, int64_t v) {
   p[0] = (p[0] & 0xffff0000u) | (mips::insn_t)((v >> 32) & 0xffff);
   p[1] = (p[1] & 0xffff0000u) | (mips::insn_t)((v >> 16) & 0xffff);
   p[3] = (p[3] & 0xffff0000u) | (mips::insn_t)(v & 0xffff);
+  // Always flush here: the relocation code (relocInfo_mips.cpp pd_set_data_value, run by
+  // nmethod::fix_oop_relocations at install and after every GC that moves objects) patches
+  // installed code without flushing, and on the R10000 family the old li48 would keep
+  // executing (biggreen: wrong values on first calls, stale oops). iris has no I-cache.
+  ICache::invalidate_range((address)p, 4 * NativeInstruction::instruction_size);
 }
 
 bool NativeInstruction::is_call() const { return NativeCall::is_at(addr_at(0)); }
