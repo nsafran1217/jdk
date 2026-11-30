@@ -164,7 +164,11 @@ size_t os::rss() {
 }
 
 // Cpu architecture string
+#ifdef ZERO
 static char cpu_arch[] = ZERO_LIBARCH;
+#else
+static char cpu_arch[] = "mips64";
+#endif
 
 void os::Irix::initialize_system_info() {
   int n = (int)sysmp(MP_NAPROCS);

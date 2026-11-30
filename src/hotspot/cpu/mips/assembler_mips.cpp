@@ -51,3 +51,8 @@ void Assembler::patch_branch(address branch, address target) {
 void Assembler::pd_patch_instruction(address branch, address target, const char* file, int line) {
   patch_branch(branch, target);
 }
+
+// Code padding: an all-zero word is a MIPS nop.
+int AbstractAssembler::code_fill_byte() {
+  return 0;
+}
