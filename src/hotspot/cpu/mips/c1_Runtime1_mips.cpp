@@ -261,7 +261,9 @@ static int cpu_reg_save_offsets[FrameMap::nof_cpu_regs];
 static int fpu_reg_save_offsets[FrameMap::nof_fpu_regs];
 
 static OopMap* generate_oop_map(StubAssembler* sasm, bool save_fpu_registers) {
-  int frame_size_in_bytes = reg_save_frame_size * BytesPerWord;
+  // The stub's frame: the save area plus the fp and ra its enter() pushed (riscv's
+  // reg_save_frame_size counts those two words; ours is the save area alone).
+  int frame_size_in_bytes = (reg_save_frame_size + 2) * BytesPerWord;
   sasm->set_frame_size(frame_size_in_bytes / BytesPerWord);
   int frame_size_in_slots = frame_size_in_bytes / sizeof(jint);
   OopMap* oop_map = new OopMap(frame_size_in_slots, 0);

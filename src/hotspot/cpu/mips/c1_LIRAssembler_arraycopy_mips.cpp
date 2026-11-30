@@ -319,12 +319,17 @@ void LIR_Assembler::emit_arraycopy(LIR_OpArrayCopy* op) {
   const char *name = nullptr;
   address entry = StubRoutines::select_arraycopy_function(basic_type, aligned, disjoint, name, false);
 
+  Label L_done;
   if (CodeCache::contains(entry)) {
     __ far_call(RuntimeAddress(entry));
   } else {
+    // A shared C copy function (StubRoutines' defaults, while this port has no assembly
+    // copy stubs): the oop ones assert count != 0, which generated stubs accept.
+    __ beqz(c_rarg2, L_done);
     const int args_num = 3;
     __ call_VM_leaf(entry, args_num);
   }
+  __ bind(L_done);
 
   if (stub != nullptr) {
     __ bind(*stub->continuation());

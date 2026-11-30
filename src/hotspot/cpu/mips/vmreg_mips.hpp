@@ -34,8 +34,10 @@ inline Register as_Register() {
   return ::as_Register(value() / Register::max_slots_per_register);
 }
 
+// Either half: on this big-endian port a float is the low word of its FPR, described by the
+// odd half (c1 LinearScan, !float_saved_as_double).
 inline FloatRegister as_FloatRegister() {
-  assert(is_FloatRegister() && is_even(value()), "must be");
+  assert(is_FloatRegister(), "must be");
   return ::as_FloatRegister((value() - ConcreteRegisterImpl::max_gpr) /
                             FloatRegister::max_slots_per_register);
 }

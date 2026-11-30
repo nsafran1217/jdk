@@ -2122,6 +2122,26 @@ void MacroAssembler::lookup_interface_method_stub(Register recv_klass,
 }
 
 
+void MacroAssembler::java_div(Register rd, Register rs1, Register rs2, bool is_long, bool want_rem) {
+  assert_different_registers(rs1, rscratch);
+  assert_different_registers(rs2, rscratch);
+  Label L_div, L_done;
+  Assembler::daddiu(rscratch, zr, -1);
+  bne(rs2, rscratch, L_div);
+  if (want_rem) {
+    Assembler::daddu(rd, zr, zr);
+  } else if (is_long) {
+    Assembler::dsubu(rd, zr, rs1);
+  } else {
+    Assembler::subu(rd, zr, rs1);     // sign-extended 32-bit result
+  }
+  b(L_done);
+  bind(L_div);
+  if (is_long) ddiv(rs1, rs2); else Assembler::div(rs1, rs2);
+  if (want_rem) mfhi(rd); else mflo(rd);
+  bind(L_done);
+}
+
 // ---- debugging ------------------------------------------------------------------------------
 
 // break 1, then the message's address as an aligned doubleword (the signal handler reads

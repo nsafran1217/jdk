@@ -32,7 +32,15 @@
  private:
   // This is the hook for finding a register in an "well-known" location,
   // such as a register block of a predetermined format.
-  address pd_location(VMReg reg) const { return nullptr; }
+  // A register's odd half (the low word on this big-endian port: an int in a GPR, a float
+  // in an FPR) is 4 bytes into the saved 64-bit register.
+  address pd_location(VMReg reg) const {
+    if (reg->is_reg() && !reg->is_concrete()) {
+      address base = location(VMRegImpl::as_VMReg(reg->value() - 1), nullptr);
+      return base == nullptr ? nullptr : base + VMRegImpl::stack_slot_size;
+    }
+    return nullptr;
+  }
   address pd_location(VMReg base_reg, int slot_idx) const;
 
   // no PD state to clear or copy:

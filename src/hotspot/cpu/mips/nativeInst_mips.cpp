@@ -126,8 +126,12 @@ void NativeJump::set_jump_destination(address dest) {
   ICache::invalidate_range(instruction_address(), instruction_size);
 }
 
+// nmethod::make_not_entrant: the verified entry's first instruction becomes a "break"
+// (one aligned word store, so atomic), and the signal handler sends the thread to dest
+// (handle_wrong_method). A branch would need the delay slot as well: two words.
 void NativeJump::patch_verified_entry(address entry, address verified_entry, address dest) {
-  Unimplemented();
+  assert(dest == SharedRuntime::get_handle_wrong_method_stub(), "expected fixed destination of patch");
+  NativeIllegalInstruction::insert(verified_entry);
 }
 
 void NativeJump::verify() {

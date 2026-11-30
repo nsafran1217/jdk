@@ -294,10 +294,13 @@ class MacroAssembler : public Assembler {
   void mul(Register rd, Register rs1, Register rs2)  { dmult(rs1, rs2); mflo(rd); }
   void mulw(Register rd, Register rs1, Register rs2) { Assembler::mult(rs1, rs2); mflo(rd); }
   // Java division semantics are the callers' business (zero and MIN_VALUE / -1 checks).
-  void div(Register rd, Register rs1, Register rs2)  { ddiv(rs1, rs2); mflo(rd); }
-  void divw(Register rd, Register rs1, Register rs2) { Assembler::div(rs1, rs2); mflo(rd); }
-  void rem(Register rd, Register rs1, Register rs2)  { ddiv(rs1, rs2); mfhi(rd); }
-  void remw(Register rd, Register rs1, Register rs2) { Assembler::div(rs1, rs2); mfhi(rd); }
+  // Java division (the divisor is known non-zero). MIPS leaves MIN_VALUE / -1 UNPREDICTABLE
+  // (iris returns garbage), so a -1 divisor takes the negation: quotient -x, remainder 0.
+  void div(Register rd, Register rs1, Register rs2)  { java_div(rd, rs1, rs2, true,  false); }
+  void divw(Register rd, Register rs1, Register rs2) { java_div(rd, rs1, rs2, false, false); }
+  void rem(Register rd, Register rs1, Register rs2)  { java_div(rd, rs1, rs2, true,  true); }
+  void remw(Register rd, Register rs1, Register rs2) { java_div(rd, rs1, rs2, false, true); }
+  void java_div(Register rd, Register rs1, Register rs2, bool is_long, bool want_rem);
 
   // rd = rs2 + (rs1 << shamt)
   void shadd(Register rd, Register rs1, Register rs2, Register tmp, int shamt) {

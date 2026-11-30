@@ -791,7 +791,8 @@ address TemplateInterpreterGenerator::generate_Reference_get_entry(void) {
   // Load the value of the referent field.
   const Address field_address(local_0, referent_offset);
   BarrierSetAssembler *bs = BarrierSet::barrier_set()->barrier_set_assembler();
-  bs->load_at(_masm, IN_HEAP | ON_WEAK_OOP_REF, T_OBJECT, local_0, field_address, /*tmp1*/ t0, /*tmp2*/ t1);
+  // MIPS: the result goes in Rtos ($v0); on riscv c_rarg0 is the result register too.
+  bs->load_at(_masm, IN_HEAP | ON_WEAK_OOP_REF, T_OBJECT, Rtos, field_address, /*tmp1*/ t0, /*tmp2*/ t1);
 
   // areturn
   __ andi(sp, rsender_sp, -16);  // done with stack
