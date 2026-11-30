@@ -32,7 +32,10 @@
 #include "GLXGraphicsConfig.h"
 #endif
 
+/* IRIX's X11R6.3 has no Xrender; headless code does not use it. */
+#if !(defined(HEADLESS) && defined(IRIX))
 #include <X11/extensions/Xrender.h>
+#endif
 
 /**
  * This include file contains support declarations for loops using the

@@ -60,6 +60,10 @@
 #if defined(_AIX)
 #include <libperfstat.h>
 #endif
+#if defined(IRIX)
+#include <sys/sysmp.h>
+#include <sys/ioctl.h>
+#endif
 
 static jlong page_size = 0;
 
@@ -73,6 +77,16 @@ static jlong page_size = 0;
 #include <sys/procfs.h>
 
 #endif /* _ALLBSD_SOURCE */
+
+#ifndef MB
+#define MB      (1024UL * 1024UL)
+#endif
+
+#if defined(IRIX)
+static int irix_rminfo(struct rminfo64* info) {
+    return sysmp(MP_SAGET, MPSA_RMINFO64, (char*)info, sizeof(*info)) == 0;
+}
+#endif
 
 // true = get available swap in bytes
 // false = get total swap in bytes
@@ -103,6 +117,13 @@ static jlong get_total_or_available_swap_space_size(JNIEnv* env, jboolean availa
         throw_internal_error(env, "perfstat_memory_total failed");
     }
     return available ? (jlong)(memory_info.pgsp_free * 4L * 1024L) : (jlong)(memory_info.pgsp_total * 4L * 1024L);
+#elif defined(IRIX)
+    /* swapctl counts 512-byte blocks */
+    off_t blocks = 0;
+    if (swapctl(available ? SC_GETFREESWAP : SC_GETSWAPTOT, &blocks) < 0) {
+        return 0;
+    }
+    return (jlong)blocks * 512;
 #else /* _ALLBSD_SOURCE */
     /*
      * XXXBSD: there's no way available to get swap info in
@@ -126,7 +147,24 @@ JNIEXPORT jlong JNICALL
 Java_com_sun_management_internal_OperatingSystemImpl_getCommittedVirtualMemorySize0
   (JNIEnv *env, jobject mbean)
 {
-#if defined(__APPLE__)
+#if defined(IRIX)
+    char fn[32];
+    prpsinfo_t info;
+    int fd, ret;
+    snprintf(fn, sizeof fn, "/proc/%d", (int)getpid());
+    fd = open(fn, O_RDONLY);
+    if (fd < 0) {
+        throw_internal_error(env, "Unable to open /proc");
+        return -1;
+    }
+    ret = ioctl(fd, PIOCPSINFO, &info);
+    close(fd);
+    if (ret != 0) {
+        throw_internal_error(env, "PIOCPSINFO failed");
+        return -1;
+    }
+    return (jlong)info.pr_size * page_size;
+#elif defined(__APPLE__)
     struct task_basic_info t_info;
     mach_msg_type_number_t t_info_count = TASK_BASIC_INFO_COUNT;
 
@@ -229,6 +267,9 @@ Java_com_sun_management_internal_OperatingSystemImpl_getFreeMemorySize0
         return (jlong)(memory_info.real_free * 4L * 1024L);
     }
     return -1;
+#elif defined(IRIX)
+    struct rminfo64 info;
+    return irix_rminfo(&info) ? (jlong)info.freemem * page_size : -1;
 #else // solaris / linux
     jlong num_avail_physical_pages = sysconf(_SC_AVPHYS_PAGES);
     return (num_avail_physical_pages * page_size);
@@ -258,6 +299,9 @@ Java_com_sun_management_internal_OperatingSystemImpl_getTotalMemorySize0
         return (jlong)(memory_info.real_total * 4L * 1024L);
     }
     return -1;
+#elif defined(IRIX)
+    struct rminfo64 info;
+    return irix_rminfo(&info) ? (jlong)info.physmem * page_size : -1;
 #else // solaris / linux
     jlong num_physical_pages = sysconf(_SC_PHYS_PAGES);
     return (num_physical_pages * page_size);
@@ -320,6 +364,17 @@ Java_com_sun_management_internal_OperatingSystemImpl_getOpenFileDescriptorCount0
      */
     // throw_internal_error(env, "Unimplemented in FreeBSD");
     return (100);
+#elif defined(IRIX)
+    /* No /proc/<pid>/fd on IRIX: probe the descriptor table. */
+    long max = sysconf(_SC_OPEN_MAX);
+    long fd;
+    jlong fds = 0;
+    for (fd = 0; fd < max; fd++) {
+        if (fcntl((int)fd, F_GETFD) != -1) {
+            fds++;
+        }
+    }
+    return fds;
 #else /* solaris/linux */
     DIR *dirp;
     struct dirent* dentp;
