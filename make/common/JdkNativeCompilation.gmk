@@ -455,7 +455,8 @@ define SetupJdkNativeCompilationBody
   # This is a workaround to keep existing behavior
   $1_LDFLAGS += $$($1_APPEND_LDFLAGS)
 
-  ifeq ($(call isTargetOs, irix), true)
+  # Not for build-host tools (TARGET_TYPE := BUILD, e.g. adlc).
+  ifeq ($(call isTargetOs, irix)+$$(filter BUILD, $$($1_TARGET_TYPE)), true+)
     # The IRIX libc compatibility layer (printf with C99 modifiers, strnlen, setenv,
     # dladdr, ...): irix_compat.h is force-included everywhere, and every binary gets its
     # own (weak, hidden) copy of irix_compat.c.

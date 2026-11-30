@@ -27,7 +27,10 @@
 #include "asm/macroAssembler.hpp"
 #include "code/relocInfo.hpp"
 #include "nativeInst_mips.hpp"
+#include "oops/compressedKlass.inline.hpp"
+#include "oops/compressedOops.inline.hpp"
 #include "oops/oop.inline.hpp"
+#include "runtime/icache.hpp"
 #include "runtime/safepoint.hpp"
 
 // Addresses in code are li48 sequences (NativeMovConstReg), on their own (oops, metadata,
@@ -36,8 +39,43 @@
 // relocation points at the sequence's first instruction. The values are absolute, so code
 // that moves keeps its calls; internal words are rewritten.
 
+// C2's narrow oop / klass constant: lui rd, hi; ori rd, rd, lo (MacroAssembler::li32_narrow),
+// holding the encoded value.
+static bool is_narrow_at(address a) {
+  const uint32_t* p = (const uint32_t*)a;
+  return (p[0] >> 26) == 0x0f /* lui */ && (p[1] >> 26) == 0x0d /* ori */ &&
+         ((p[0] >> 16) & 0x1f) == ((p[1] >> 16) & 0x1f) && ((p[1] >> 21) & 0x1f) == ((p[0] >> 16) & 0x1f);
+}
+
+static void set_narrow_value(address a, uint32_t v) {
+  uint32_t* p = (uint32_t*)a;
+  p[0] = (p[0] & 0xffff0000) | (v >> 16);
+  p[1] = (p[1] & 0xffff0000) | (v & 0xffff);
+  ICache::invalidate_range(a, 2 * NativeInstruction::instruction_size);
+}
+
+static uint32_t narrow_value(address a) {
+  const uint32_t* p = (const uint32_t*)a;
+  return ((p[0] & 0xffff) << 16) | (p[1] & 0xffff);
+}
+
 void Relocation::pd_set_data_value(address x, bool verify_only) {
   NativeInstruction* ni = nativeInstruction_at(addr());
+  if (!ni->is_li48() && is_narrow_at(addr())) {
+    uint32_t v;
+    if (type() == relocInfo::oop_type) {
+      v = CompressedOops::narrow_oop_value(cast_to_oop(x));
+    } else {
+      assert(type() == relocInfo::metadata_type, "oop or klass expected at a narrow constant");
+      v = CompressedKlassPointers::encode((Klass*)x);
+    }
+    if (verify_only) {
+      guarantee(narrow_value(addr()) == v, "narrow data relocation mismatch");
+      return;
+    }
+    set_narrow_value(addr(), v);
+    return;
+  }
   assert(ni->is_li48(), "li48 expected at a data relocation");
   if (verify_only) {
     guarantee(ni->li48_value(0) == (int64_t)(uintptr_t)x, "data relocation mismatch");

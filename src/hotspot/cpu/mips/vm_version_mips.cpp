@@ -95,6 +95,14 @@ void VM_Version::initialize() {
 
   // pref exists but no stub uses it yet.
   FLAG_SET_DEFAULT(AllocatePrefetchDistance, 0);
+
+#ifdef COMPILER2
+  // No PrefetchAllocation instruct in mips.ad (riscv's needs Zicbop).
+  FLAG_SET_DEFAULT(AllocatePrefetchStyle, 0);
+  // No vector unit.
+  FLAG_SET_DEFAULT(UseSuperWord, false);
+  FLAG_SET_DEFAULT(MaxVectorSize, 0);
+#endif
 }
 
 void VM_Version::initialize_cpu_information(void) {

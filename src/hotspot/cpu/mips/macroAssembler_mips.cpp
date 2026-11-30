@@ -920,6 +920,34 @@ int MacroAssembler::pop_reg(RegSet regset, Register stack) {
   return count;
 }
 
+int MacroAssembler::push_fp(FloatRegSet regset, Register stack) {
+  int count = regset.size();
+  if (count == 0) {
+    return 0;
+  }
+  int offset = is_even(count) ? 0 : wordSize;
+  add_imm(stack, stack, -(count * wordSize + offset));
+  int i = 0;
+  for (RegSetIterator<FloatRegister> it = regset.begin(); *it != fnoreg; ++it, ++i) {
+    sdc1(*it, Address(stack, offset + i * wordSize));
+  }
+  return count;
+}
+
+int MacroAssembler::pop_fp(FloatRegSet regset, Register stack) {
+  int count = regset.size();
+  if (count == 0) {
+    return 0;
+  }
+  int offset = is_even(count) ? 0 : wordSize;
+  int i = 0;
+  for (RegSetIterator<FloatRegister> it = regset.begin(); *it != fnoreg; ++it, ++i) {
+    ldc1(*it, Address(stack, offset + i * wordSize));
+  }
+  add_imm(stack, stack, count * wordSize + offset);
+  return count;
+}
+
 // Java f2i/d2i/f2l/d2l. MIPS trunc returns the largest positive integer for every invalid
 // input (NaN, either overflow); Java wants NaN -> 0 and negative overflow -> MIN_VALUE.
 void MacroAssembler::fcvt_w_s_safe(Register rd, FloatRegister fs, Register tmp) {
@@ -2142,16 +2170,260 @@ void MacroAssembler::java_div(Register rd, Register rs1, Register rs2, bool is_l
   bind(L_done);
 }
 
+// ---- C2 vocabulary (riscv names) ------------------------------------------------------------
+
+// riscv's conditional moves (its non-Zicond forms: a branch around a move).
+void MacroAssembler::cmov_eq(Register cmp1, Register cmp2, Register dst, Register src) {
+  Label no_set;
+  bne(cmp1, cmp2, no_set);
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_ne(Register cmp1, Register cmp2, Register dst, Register src) {
+  Label no_set;
+  beq(cmp1, cmp2, no_set);
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_le(Register cmp1, Register cmp2, Register dst, Register src) {
+  Label no_set;
+  bgt(cmp1, cmp2, no_set);
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_leu(Register cmp1, Register cmp2, Register dst, Register src) {
+  Label no_set;
+  bgtu(cmp1, cmp2, no_set);
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_ge(Register cmp1, Register cmp2, Register dst, Register src) {
+  Label no_set;
+  blt(cmp1, cmp2, no_set);
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_geu(Register cmp1, Register cmp2, Register dst, Register src) {
+  Label no_set;
+  bltu(cmp1, cmp2, no_set);
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_lt(Register cmp1, Register cmp2, Register dst, Register src) {
+  Label no_set;
+  bge(cmp1, cmp2, no_set);
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_ltu(Register cmp1, Register cmp2, Register dst, Register src) {
+  Label no_set;
+  bgeu(cmp1, cmp2, no_set);
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_gt(Register cmp1, Register cmp2, Register dst, Register src) {
+  Label no_set;
+  ble(cmp1, cmp2, no_set);
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_gtu(Register cmp1, Register cmp2, Register dst, Register src) {
+  Label no_set;
+  bleu(cmp1, cmp2, no_set);
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_cmp_fp_eq(FloatRegister cmp1, FloatRegister cmp2, Register dst, Register src, bool is_single) {
+  Label no_set;
+  if (is_single) {
+    // jump if cmp1 != cmp2, including the case of NaN
+    // fallthrough (i.e. move src to dst) if cmp1 == cmp2
+    float_bne(cmp1, cmp2, no_set);
+  } else {
+    double_bne(cmp1, cmp2, no_set);
+  }
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_cmp_fp_ne(FloatRegister cmp1, FloatRegister cmp2, Register dst, Register src, bool is_single) {
+  Label no_set;
+  if (is_single) {
+    // jump if cmp1 == cmp2
+    // fallthrough (i.e. move src to dst) if cmp1 != cmp2, including the case of NaN
+    float_beq(cmp1, cmp2, no_set);
+  } else {
+    double_beq(cmp1, cmp2, no_set);
+  }
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_cmp_fp_le(FloatRegister cmp1, FloatRegister cmp2, Register dst, Register src, bool is_single) {
+  Label no_set;
+  if (is_single) {
+    // jump if cmp1 > cmp2
+    // fallthrough (i.e. move src to dst) if cmp1 <= cmp2 or either is NaN
+    float_bgt(cmp1, cmp2, no_set);
+  } else {
+    double_bgt(cmp1, cmp2, no_set);
+  }
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_cmp_fp_ge(FloatRegister cmp1, FloatRegister cmp2, Register dst, Register src, bool is_single) {
+  Label no_set;
+  if (is_single) {
+    // jump if cmp1 < cmp2 or either is NaN
+    // fallthrough (i.e. move src to dst) if cmp1 >= cmp2
+    float_blt(cmp1, cmp2, no_set, false, true);
+  } else {
+    double_blt(cmp1, cmp2, no_set, false, true);
+  }
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_cmp_fp_lt(FloatRegister cmp1, FloatRegister cmp2, Register dst, Register src, bool is_single) {
+  Label no_set;
+  if (is_single) {
+    // jump if cmp1 >= cmp2
+    // fallthrough (i.e. move src to dst) if cmp1 < cmp2 or either is NaN
+    float_bge(cmp1, cmp2, no_set);
+  } else {
+    double_bge(cmp1, cmp2, no_set);
+  }
+  mv(dst, src);
+  bind(no_set);
+}
+
+void MacroAssembler::cmov_cmp_fp_gt(FloatRegister cmp1, FloatRegister cmp2, Register dst, Register src, bool is_single) {
+  Label no_set;
+  if (is_single) {
+    // jump if cmp1 <= cmp2 or either is NaN
+    // fallthrough (i.e. move src to dst) if cmp1 > cmp2
+    float_ble(cmp1, cmp2, no_set, false, true);
+  } else {
+    double_ble(cmp1, cmp2, no_set, false, true);
+  }
+  mv(dst, src);
+  bind(no_set);
+}
+
+
+// Unsigned three-way compares (CmpUL3 / CmpU3). 32-bit values are sign-extended, which keeps
+// their unsigned order under a 64-bit sltu.
+void MacroAssembler::cmp_ul2i(Register dst, Register src1, Register src2, Register tmp) {
+  assert_different_registers(rscratch, src1, src2);
+  sltu(rscratch, src1, src2);
+  sltu(dst, src2, src1);
+  dsubu(dst, dst, rscratch);
+}
+
+void MacroAssembler::cmp_uw2i(Register dst, Register src1, Register src2, Register tmp) {
+  cmp_ul2i(dst, src1, src2, tmp);
+}
+
+// High halves of 64x64 multiplies (MulHiL / UMulHiL).
+void MacroAssembler::mulh(Register rd, Register rs1, Register rs2)  { dmult(rs1, rs2);  mfhi(rd); }
+void MacroAssembler::mulhu(Register rd, Register rs1, Register rs2) { dmultu(rs1, rs2); mfhi(rd); }
+
+// Unsigned division (Integer/Long.divideUnsigned, remainderUnsigned; C2 checks for zero).
+// The 32-bit forms sign-extend their result, as Java ints are kept.
+void MacroAssembler::divuw(Register rd, Register rs1, Register rs2) { Assembler::divu(rs1, rs2); mflo(rd); sll(rd, rd, 0); }
+void MacroAssembler::remuw(Register rd, Register rs1, Register rs2) { Assembler::divu(rs1, rs2); mfhi(rd); sll(rd, rd, 0); }
+void MacroAssembler::divu(Register rd, Register rs1, Register rs2)  { ddivu(rs1, rs2); mflo(rd); }
+void MacroAssembler::remu(Register rd, Register rs1, Register rs2)  { ddivu(rs1, rs2); mfhi(rd); }
+
+// A weak CAS may fail spuriously; the strong one is fine.
+void MacroAssembler::weak_cmpxchg(Register addr, Register expected, Register new_val,
+                                  Assembler::operand_size size, Assembler::Aqrl acquire,
+                                  Assembler::Aqrl release, Register result) {
+  cmpxchg(addr, expected, new_val, size, acquire, release, result, true);
+}
+
+// Narrow oop / klass constants: lui; ori (relocInfo_mips.cpp patches this two-instruction
+// form with the encoded value), then a zero extension: lui sign-extends bit 31, and with an
+// unscaled heap below 4GB a narrow oop is the address itself.
+void MacroAssembler::li32_narrow(Register dst, uint32_t value) {
+  Assembler::lui(dst, (int16_t)(value >> 16));
+  Assembler::ori(dst, dst, value & 0xffff);
+}
+
+void MacroAssembler::set_narrow_oop(Register dst, jobject obj) {
+#ifdef ASSERT
+  {
+    ThreadInVMfromUnknown tiv;
+    assert (UseCompressedOops, "should only be used for compressed oops");
+    assert (Universe::heap() != nullptr, "java heap should be initialized");
+    assert (oop_recorder() != nullptr, "this assembler needs an OopRecorder");
+    assert(Universe::heap()->is_in(JNIHandles::resolve(obj)), "should be real oop");
+  }
+#endif
+  int oop_index = oop_recorder()->find_index(obj);
+  relocate(oop_Relocation::spec(oop_index));
+  li32_narrow(dst, 0xDEADBEEF);      // the relocation fills it in when the code is installed
+  zext(dst, dst, 32);                // narrow values are zero-extended (riscv does this too)
+}
+
+void MacroAssembler::set_narrow_klass(Register dst, Klass* k) {
+  assert (UseCompressedClassPointers, "should only be used for compressed headers");
+  assert (oop_recorder() != nullptr, "this assembler needs an OopRecorder");
+  int index = oop_recorder()->find_index(k);
+  relocate(metadata_Relocation::spec(index));
+  li32_narrow(dst, CompressedKlassPointers::encode(k));
+  zext(dst, dst, 32);
+}
+
+// ClearArray: store zero doublewords. Returns the code position (riscv returns nullptr when
+// a stub could not be emitted; there is none here).
+address MacroAssembler::zero_words(Register ptr, Register cnt) {
+  assert_different_registers(ptr, cnt, rscratch);
+  Label loop, done;
+  beqz(cnt, done);
+  bind(loop);
+  sd(zr, Address(ptr, 0));
+  addi(ptr, ptr, wordSize);
+  addi(cnt, cnt, -1);
+  bnez(cnt, loop);
+  bind(done);
+  return pc();
+}
+
+void MacroAssembler::zero_words(Register base, uint64_t cnt) {
+  if (cnt <= 16) {
+    for (uint64_t i = 0; i < cnt; i++) {
+      sd(zr, Address(base, i * wordSize));
+    }
+    return;
+  }
+  // t0 / t1: the MacroAssembler temps C2 doesn't allocate; base is preserved.
+  li(t0, (int64_t)cnt);
+  mv(t1, base);
+  zero_words(t1, t0);
+}
+
 // ---- debugging ------------------------------------------------------------------------------
 
 // break 1, then the message's address as an aligned doubleword (the signal handler reads
 // it, os_irix_mips.cpp). Never returns.
+// break, then the message's address as two words (high, low). No alignment padding: C2
+// sizes nodes in a scratch buffer, so a node's size must not depend on its position.
 void MacroAssembler::stop(const char* msg) {
-  while ((offset() + instruction_size) % BytesPerLong != 0) {
-    nop();
-  }
   break_(mips_break_stop);
-  emit_int64((int64_t)(uintptr_t)msg);
+  emit_int32((uint32_t)((uint64_t)(uintptr_t)msg >> 32));
+  emit_int32((uint32_t)(uintptr_t)msg);
 }
 
 void MacroAssembler::unimplemented(const char* what) {

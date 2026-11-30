@@ -578,6 +578,8 @@ class MacroAssembler : public Assembler {
   // Push and pop on the native stack (sp), keeping it 16-byte aligned.
   int push_reg(RegSet regs, Register stack);
   int pop_reg(RegSet regs, Register stack);
+  int push_fp(FloatRegSet regs, Register stack);
+  int pop_fp(FloatRegSet regs, Register stack);
 
   // FP moves and arithmetic, riscv names
   void fmv_d(FloatRegister fd, FloatRegister fs) { if (fd != fs) mov_d(fd, fs); }
@@ -615,6 +617,44 @@ class MacroAssembler : public Assembler {
   void double_compare(Register result, FloatRegister a, FloatRegister b, int unordered_result);
   // lcmp: result = -1, 0 or 1
   void cmp_l2i(Register dst, Register src1, Register src2, Register tmp = t0);
+
+  // ---- C2 vocabulary (riscv names; macroAssembler_mips.cpp) ----
+  void cmov_eq(Register cmp1, Register cmp2, Register dst, Register src);
+  void cmov_ne(Register cmp1, Register cmp2, Register dst, Register src);
+  void cmov_le(Register cmp1, Register cmp2, Register dst, Register src);
+  void cmov_leu(Register cmp1, Register cmp2, Register dst, Register src);
+  void cmov_ge(Register cmp1, Register cmp2, Register dst, Register src);
+  void cmov_geu(Register cmp1, Register cmp2, Register dst, Register src);
+  void cmov_lt(Register cmp1, Register cmp2, Register dst, Register src);
+  void cmov_ltu(Register cmp1, Register cmp2, Register dst, Register src);
+  void cmov_gt(Register cmp1, Register cmp2, Register dst, Register src);
+  void cmov_gtu(Register cmp1, Register cmp2, Register dst, Register src);
+  void cmov_cmp_fp_eq(FloatRegister cmp1, FloatRegister cmp2, Register dst, Register src, bool is_single);
+  void cmov_cmp_fp_ne(FloatRegister cmp1, FloatRegister cmp2, Register dst, Register src, bool is_single);
+  void cmov_cmp_fp_le(FloatRegister cmp1, FloatRegister cmp2, Register dst, Register src, bool is_single);
+  void cmov_cmp_fp_ge(FloatRegister cmp1, FloatRegister cmp2, Register dst, Register src, bool is_single);
+  void cmov_cmp_fp_lt(FloatRegister cmp1, FloatRegister cmp2, Register dst, Register src, bool is_single);
+  void cmov_cmp_fp_gt(FloatRegister cmp1, FloatRegister cmp2, Register dst, Register src, bool is_single);
+  void cmp_ul2i(Register dst, Register src1, Register src2, Register tmp = t0);
+  void cmp_uw2i(Register dst, Register src1, Register src2, Register tmp = t0);
+  void mulh(Register rd, Register rs1, Register rs2);
+  void mulhu(Register rd, Register rs1, Register rs2);
+  void divuw(Register rd, Register rs1, Register rs2);
+  void remuw(Register rd, Register rs1, Register rs2);
+  void divu(Register rd, Register rs1, Register rs2);
+  void remu(Register rd, Register rs1, Register rs2);
+  using Assembler::divu;
+  void weak_cmpxchg(Register addr, Register expected, Register new_val,
+                    Assembler::operand_size size, Assembler::Aqrl acquire,
+                    Assembler::Aqrl release, Register result);
+  void li32_narrow(Register dst, uint32_t value);
+  void set_narrow_oop(Register dst, jobject obj);
+  void set_narrow_klass(Register dst, Klass* k);
+  address zero_words(Register ptr, Register cnt);
+  void zero_words(Register base, uint64_t cnt);
+  void fabs_s(FloatRegister fd, FloatRegister fs)  { abs_s(fd, fs); }
+  void fsqrt_s(FloatRegister fd, FloatRegister fs) { sqrt_s(fd, fs); }
+  static int far_branch_size() { return 6 * 4; }   // li48 $at; jr; nop
 
   // ---- debugging -----------------------------------------------------------------------------------
   // stop(): a break instruction followed by the message's address (the signal handler

@@ -128,7 +128,6 @@ private:
   MacroAssembler* const _masm;
   RegSet                _gp_regs;
   FloatRegSet           _fp_regs;
-  VectorRegSet          _vp_regs;
 
 public:
   void initialize(BarrierStubC2* stub);

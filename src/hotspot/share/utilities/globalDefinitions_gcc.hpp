@@ -85,6 +85,21 @@ inline int g_isnan(double f) { return isnan(f); }
 #error "missing platform-specific definition here"
 #endif
 
+#ifdef IRIX
+// <internal/ctype_core.h> defines _C (the control-character class bit); C2 has members
+// named _C. HotSpot doesn't use iscntrl(), the macro that needs it.
+#undef _C
+// IRIX's <math.h> has no NAN; there is no fenv (C2 prints the rounding mode in asserts).
+#ifndef NAN
+#define NAN __builtin_nanf("")
+#endif
+inline int fegetround() {
+  unsigned int fcsr;
+  __asm__ volatile("cfc1 %0, $31" : "=r"(fcsr));
+  return (int)(fcsr & 3);
+}
+#endif
+
 // Checking for finiteness
 
 #ifdef IRIX

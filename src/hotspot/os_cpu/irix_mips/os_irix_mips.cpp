@@ -218,8 +218,8 @@ bool PosixSignals::pd_hotspot_signal_handler(int sig, siginfo_t* info,
         }
       } else if (sig == SIGTRAP && nativeInstruction_at(pc)->is_stop()) {
         // MacroAssembler::stop: a "break" followed by the message's address.
-        const uint64_t* detail_msg_ptr = (uint64_t*)(pc + NativeInstruction::instruction_size);
-        const char* detail_msg = (const char*)*detail_msg_ptr;
+        const uint32_t* words = (const uint32_t*)(pc + NativeInstruction::instruction_size);
+        const char* detail_msg = (const char*)(((uint64_t)words[0] << 32) | words[1]);
         const char* msg = "stop";
         if (TraceTraps) {
           tty->print_cr("trap: %s: (SIGTRAP)", msg);
