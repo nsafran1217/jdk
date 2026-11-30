@@ -20,6 +20,9 @@
 
 #include "asm/macroAssembler.inline.hpp"
 #include "gc/shared/barrierSet.hpp"
+#include "utilities/copy.hpp"
+#include "runtime/interfaceSupport.inline.hpp"
+#include "gc/shared/modRefBarrierSet.inline.hpp"
 #include "gc/shared/barrierSetAssembler.hpp"
 #include "gc/shared/barrierSetNMethod.hpp"
 #include "oops/compressedOops.hpp"
@@ -34,6 +37,26 @@
 // (JIT-SCOPE.md); the optional intrinsics stay off (vm_version_mips.cpp).
 
 #define __ _masm->
+
+// Object array copies, until this port has assembly copy stubs. The shared C fallbacks
+// (StubRoutines::oop_copy and friends) are raw: no GC barrier, so Serial GC lost card marks
+// for old->young stores; and the arrayof_ ones copy full words even with compressed oops,
+// overrunning the destination by 4 bytes per element. This copies elements of the heap's
+// oop size (overlap-safe, atomic per element) and card-marks the destination.
+JRT_LEAF(void, mips_oop_arraycopy(HeapWord* src, HeapWord* dst, size_t count))
+  if (count == 0) {
+    return;
+  }
+  if (UseCompressedOops) {
+    Copy::conjoint_oops_atomic((narrowOop*)src, (narrowOop*)dst, count);
+  } else {
+    Copy::conjoint_oops_atomic((oop*)src, (oop*)dst, count);
+  }
+  BarrierSet* bs = BarrierSet::barrier_set();
+  if (bs->is_a(BarrierSet::ModRef)) {
+    barrier_set_cast<ModRefBarrierSet>(bs)->write_ref_array(dst, count);
+  }
+JRT_END
 
 class StubGenerator: public StubCodeGenerator {
  private:
@@ -380,6 +403,16 @@ class StubGenerator: public StubCodeGenerator {
   void generate_continuation_stubs() {}
   void generate_compiler_stubs() {}
   void generate_final_stubs() {
+    address oop_copy = CAST_FROM_FN_PTR(address, mips_oop_arraycopy);
+    StubRoutines::_arrayof_oop_disjoint_arraycopy        = oop_copy;
+    StubRoutines::_arrayof_oop_arraycopy                 = oop_copy;
+    StubRoutines::_arrayof_oop_disjoint_arraycopy_uninit = oop_copy;
+    StubRoutines::_arrayof_oop_arraycopy_uninit          = oop_copy;
+    StubRoutines::_oop_disjoint_arraycopy                = oop_copy;
+    StubRoutines::_oop_arraycopy                         = oop_copy;
+    StubRoutines::_oop_disjoint_arraycopy_uninit         = oop_copy;
+    StubRoutines::_oop_arraycopy_uninit                  = oop_copy;
+
     BarrierSetNMethod* bs_nm = BarrierSet::barrier_set()->barrier_set_nmethod();
     if (bs_nm != nullptr) {
       StubRoutines::_method_entry_barrier = generate_method_entry_barrier();

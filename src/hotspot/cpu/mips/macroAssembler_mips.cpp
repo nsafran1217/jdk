@@ -1530,8 +1530,10 @@ void MacroAssembler::incrementw(const Address dst, int32_t value, Register tmp1,
   sw(tmp1, dst);
 }
 
+// As riscv's set, by role: not t0/t1, the MacroAssembler temps (riscv x5/x6), which riscv-derived
+// callers keep results in across a pop (the nmethod entry barrier stub's "deoptimize?" flag).
 static const RegSet call_clobbered_gprs =
-  RegSet::of(v0, v1) + RegSet::range(a0, a7) + RegSet::range(t0, t3) + RegSet::of(t8, t9);
+  RegSet::of(v0, v1) + RegSet::range(a0, a7) + RegSet::of(t2, t3) + RegSet::of(t8, t9);
 static const int n_call_clobbered_fprs = 24;   // f0-f23
 
 void MacroAssembler::push_call_clobbered_registers_except(RegSet exclude) {
