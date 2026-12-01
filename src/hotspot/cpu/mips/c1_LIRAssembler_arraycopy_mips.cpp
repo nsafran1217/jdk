@@ -41,7 +41,13 @@ void LIR_Assembler::generic_arraycopy(Register src, Register src_pos, Register l
   arraycopy_store_args(src, src_pos, length, dst, dst_pos);
 
   address copyfunc_addr = StubRoutines::generic_arraycopy();
-  assert(copyfunc_addr != nullptr, "generic arraycopy stub required");
+  if (copyfunc_addr == nullptr) {
+    // No generic arraycopy stub on this port yet: the slow path (the runtime's
+    // System.arraycopy) does it all.
+    __ j(*stub->entry());
+    __ bind(*stub->continuation());
+    return;
+  }
 
   // The arguments are in java calling convention so we shift them
   // to C convention
