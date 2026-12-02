@@ -195,6 +195,10 @@ class Assembler : public AbstractAssembler {
   void pd_patch_instruction(address branch, address target, const char* file = nullptr, int line = 0);
   static void patch_branch(address branch, address target);
   static address branch_target(address branch);
+  // A conditional branch can't reach its target (+-128KB; far branches are not done). In a
+  // compiler thread this abandons the compile (the method stays at a lower tier) and returns
+  // true; the branch is then left pointing anywhere, as the code is never installed.
+  static bool abandon_compile_for_far_branch();
 
   void nop() { emit(mips::Nop()); }
 
@@ -343,7 +347,10 @@ class Assembler : public AbstractAssembler {
   int32_t branch_offset(address target) {
     int64_t delta = (int64_t)(target - (pc() + instruction_size));
     guarantee((delta & 3) == 0, "branch target misaligned");
-    guarantee(is_simm16(delta >> 2), "branch target out of range");
+    if (!is_simm16(delta >> 2)) {
+      guarantee(abandon_compile_for_far_branch(), "branch target out of range");
+      return 0;
+    }
     return (int32_t)(delta >> 2);
   }
   // A Label's target, or the current pc (offset -1, a branch to itself) if it isn't bound

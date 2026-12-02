@@ -23,6 +23,17 @@
 #include "interpreter/interpreter.hpp"
 #include "memory/resourceArea.hpp"
 #include "runtime/sharedRuntime.hpp"
+#include "ci/ciEnv.hpp"
+#include "compiler/compilerThread.hpp"
+
+bool Assembler::abandon_compile_for_far_branch() {
+  Thread* t = Thread::current_or_null();
+  if (t == nullptr || !t->is_Compiler_thread()) return false;
+  ciEnv* env = CompilerThread::cast(t)->env();
+  if (env == nullptr) return false;
+  env->record_method_not_compilable("MIPS branch out of range (no far branches yet)");
+  return true;
+}
 
 // The target of the branch or jump at 'branch'.
 address Assembler::branch_target(address branch) {
@@ -56,7 +67,11 @@ void Assembler::patch_branch(address branch, address target) {
     *p = (insn & 0xfc000000u) | (mips::insn_t)(((uintptr_t)target >> 2) & 0x3ffffff);
   } else {
     int64_t delta = (int64_t)(target - (branch + instruction_size));
-    guarantee((delta & 3) == 0 && is_simm16(delta >> 2), "branch target out of range");
+    guarantee((delta & 3) == 0, "branch target misaligned");
+    if (!is_simm16(delta >> 2)) {
+      guarantee(abandon_compile_for_far_branch(), "branch target out of range");
+      delta = 0;
+    }
     *p = mips::PatchBranchOffset(insn, (int32_t)(delta >> 2));
   }
 }
