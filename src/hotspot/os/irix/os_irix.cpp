@@ -111,8 +111,11 @@ int os::Irix::_dev_zero_fd = -1;
 ////////////////////////////////////////////////////////////////////////////////
 // utility functions
 
-static bool read_rminfo(struct rminfo64* info) {
-  return sysmp(MP_SAGET, MPSA_RMINFO64, (char*)info, sizeof(*info)) == 0;
+// MPSA_RMINFO, not MPSA_RMINFO64: SGI QuickTransit (IRIX binaries on Linux/IA-64) kills the
+// process on the 64-bit request ("Unsupported structure request: 35"). The 32-bit page counts
+// hold 64TB of 16KB pages.
+static bool read_rminfo(struct rminfo* info) {
+  return sysmp(MP_SAGET, MPSA_RMINFO, (char*)info, sizeof(*info)) == 0;
 }
 
 julong os::available_memory() {
@@ -124,7 +127,7 @@ julong os::free_memory() {
 }
 
 julong os::Irix::available_memory() {
-  struct rminfo64 info;
+  struct rminfo info;
   if (read_rminfo(&info)) {
     return (julong)info.availrmem * os::vm_page_size();
   }
@@ -174,7 +177,7 @@ void os::Irix::initialize_system_info() {
   int n = (int)sysmp(MP_NAPROCS);
   set_processor_count(n >= 1 ? n : 1);
 
-  struct rminfo64 info;
+  struct rminfo info;
   if (read_rminfo(&info)) {
     _physical_memory = (julong)info.physmem * (julong)getpagesize();
   } else {
@@ -1197,9 +1200,20 @@ char* os::pd_attempt_reserve_memory_at(char* requested_addr, size_t bytes, bool 
   return nullptr;
 }
 
+// IRIX malloc grows only with sbrk (no mmap fallback), from just above the executable's data
+// (0x10010000 for an N64 java). A mapping right above the break caps the native heap: the
+// compressed class space, reserved at the lowest free address from here up, landed at
+// 0x11000000 and left malloc 16MB, so a large C1/C2 compile failed in Chunk::new. Unhinted
+// mmaps go below 0x10000000 or far above 4GB, so only the VM's own low reservations get in
+// the way: start those 512MB above the break. (NMT's pointer lookup in hs_err skips
+// addresses below this, which now includes the malloc heap.)
 size_t os::vm_min_address() {
-  assert(is_aligned(_vm_min_address_default, os::vm_allocation_granularity()), "Sanity");
-  return _vm_min_address_default;
+  static size_t min = 0;
+  if (min == 0) {
+    size_t brk = (size_t)(uintptr_t)::sbrk(0);
+    min = align_up(MAX2(brk, _vm_min_address_default) + 512 * M, os::vm_allocation_granularity());
+  }
+  return min;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
