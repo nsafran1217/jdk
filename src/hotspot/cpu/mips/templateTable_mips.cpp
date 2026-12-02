@@ -1623,8 +1623,9 @@ void TemplateTable::branch(bool is_jsr, bool is_wide) {
     __ slli(a2, a2, 8);
     __ orr(a2, a2, t1);
   } else {
-    __ lwu(a2, at_bcp(1));
-    __ sext(a2, a2, 32);   // mips: revbw (big-endian already)
+    // goto_w/jsr_w's offset is at bcp + 1, not 4-byte aligned: MIPS traps on an unaligned
+    // lw (riscv's lwu here faulted on the first goto_w, javac's form of jumps over 32KB).
+    __ load_int_misaligned(a2, at_bcp(1), t1, true);
   }
 
   // Handle all the JSR stuff here, then exit.
