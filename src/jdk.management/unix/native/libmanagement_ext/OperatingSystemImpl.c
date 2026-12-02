@@ -83,8 +83,9 @@ static jlong page_size = 0;
 #endif
 
 #if defined(IRIX)
-static int irix_rminfo(struct rminfo64* info) {
-    return sysmp(MP_SAGET, MPSA_RMINFO64, (char*)info, sizeof(*info)) == 0;
+/* MPSA_RMINFO: SGI QuickTransit kills the process on MPSA_RMINFO64 (as os_irix.cpp). */
+static int irix_rminfo(struct rminfo* info) {
+    return sysmp(MP_SAGET, MPSA_RMINFO, (char*)info, sizeof(*info)) == 0;
 }
 #endif
 
@@ -268,7 +269,7 @@ Java_com_sun_management_internal_OperatingSystemImpl_getFreeMemorySize0
     }
     return -1;
 #elif defined(IRIX)
-    struct rminfo64 info;
+    struct rminfo info;
     return irix_rminfo(&info) ? (jlong)info.freemem * page_size : -1;
 #else // solaris / linux
     jlong num_avail_physical_pages = sysconf(_SC_AVPHYS_PAGES);
@@ -300,7 +301,7 @@ Java_com_sun_management_internal_OperatingSystemImpl_getTotalMemorySize0
     }
     return -1;
 #elif defined(IRIX)
-    struct rminfo64 info;
+    struct rminfo info;
     return irix_rminfo(&info) ? (jlong)info.physmem * page_size : -1;
 #else // solaris / linux
     jlong num_physical_pages = sysconf(_SC_PHYS_PAGES);
