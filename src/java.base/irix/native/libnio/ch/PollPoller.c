@@ -19,7 +19,7 @@
  * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 
-/* poll(2) for sun.nio.ch.PollPoller (IRIX); as PollSelectorImpl's. */
+/* poll(2) for sun.nio.ch.PollPoller and IrixPollPort (IRIX); as PollSelectorImpl's. */
 
 #include <errno.h>
 #include <poll.h>
@@ -30,10 +30,10 @@
 #include "jlong.h"
 #include "nio.h"
 #include "sun_nio_ch_PollPoller.h"
+#include "sun_nio_ch_IrixPollPort.h"
 
-JNIEXPORT jint JNICALL
-Java_sun_nio_ch_PollPoller_poll0(JNIEnv *env, jclass clazz,
-                                 jlong address, jint numfds, jint timeout)
+static jint
+do_poll(JNIEnv *env, jlong address, jint numfds, jint timeout)
 {
     struct pollfd *a = (struct pollfd *) jlong_to_ptr(address);
     int res = poll(a, (nfds_t) numfds, timeout);
@@ -45,4 +45,18 @@ Java_sun_nio_ch_PollPoller_poll0(JNIEnv *env, jclass clazz,
         return IOS_THROWN;
     }
     return (jint) res;
+}
+
+JNIEXPORT jint JNICALL
+Java_sun_nio_ch_PollPoller_poll0(JNIEnv *env, jclass clazz,
+                                 jlong address, jint numfds, jint timeout)
+{
+    return do_poll(env, address, numfds, timeout);
+}
+
+JNIEXPORT jint JNICALL
+Java_sun_nio_ch_IrixPollPort_poll0(JNIEnv *env, jclass clazz,
+                                   jlong address, jint numfds, jint timeout)
+{
+    return do_poll(env, address, numfds, timeout);
 }

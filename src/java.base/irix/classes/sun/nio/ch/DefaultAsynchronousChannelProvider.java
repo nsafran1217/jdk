@@ -21,51 +21,16 @@
 
 package sun.nio.ch;
 
-import java.io.IOException;
-import java.nio.channels.AsynchronousChannelGroup;
-import java.nio.channels.AsynchronousServerSocketChannel;
-import java.nio.channels.AsynchronousSocketChannel;
 import java.nio.channels.spi.AsynchronousChannelProvider;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.ThreadFactory;
 
 /**
- * Creates this platform's default AsynchronousChannelProvider.
- *
- * TODO(IRIX): asynchronous socket channels need a poll(2)-based Port (as
- * AixPollPort is for AIX's pollset). Until then they are unsupported;
- * AsynchronousFileChannel does not need a provider and works.
+ * Creates this platform's default AsynchronousChannelProvider: IrixPollPort (poll(2)).
  */
 public class DefaultAsynchronousChannelProvider {
 
     private DefaultAsynchronousChannelProvider() { }
 
     public static AsynchronousChannelProvider create() {
-        return new AsynchronousChannelProvider() {
-            private UnsupportedOperationException unsupported() {
-                return new UnsupportedOperationException(
-                    "Asynchronous socket channels are not supported on IRIX yet");
-            }
-            @Override
-            public AsynchronousChannelGroup openAsynchronousChannelGroup(int nThreads,
-                    ThreadFactory threadFactory) throws IOException {
-                throw unsupported();
-            }
-            @Override
-            public AsynchronousChannelGroup openAsynchronousChannelGroup(ExecutorService executor,
-                    int initialSize) throws IOException {
-                throw unsupported();
-            }
-            @Override
-            public AsynchronousServerSocketChannel openAsynchronousServerSocketChannel(
-                    AsynchronousChannelGroup group) throws IOException {
-                throw unsupported();
-            }
-            @Override
-            public AsynchronousSocketChannel openAsynchronousSocketChannel(
-                    AsynchronousChannelGroup group) throws IOException {
-                throw unsupported();
-            }
-        };
+        return new IrixAsynchronousChannelProvider();
     }
 }
