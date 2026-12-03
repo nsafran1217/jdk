@@ -800,6 +800,55 @@ void C2_MacroAssembler::arrays_equals(Register a1, Register a2,
   BLOCK_COMMENT("} arrays_equals");
 }
 
+// StringCoding.countPositives(ba, off, len): the number of leading non-negative bytes. Its
+// contract allows any smaller count once the range holds a negative byte; this returns the
+// count up to the 8-byte word holding the first one. Bytes one at a time up to 8-byte
+// alignment, then aligned words tested against 0x80 in every byte, then the tail.
+void C2_MacroAssembler::count_positives(Register ary, Register len, Register result,
+                                        Register tmp1, Register tmp2) {
+  assert_different_registers(ary, len, result, tmp1, tmp2, t0);
+  Label ALIGN, WORDS_START, WORDS, TAIL, FOUND, DONE;
+
+  BLOCK_COMMENT("count_positives {");
+  mv(result, len);              // the answer if no byte is negative
+
+  bind(ALIGN);                  // single bytes up to an 8-byte boundary
+  andi(t0, ary, 7);
+  beqz(t0, WORDS_START);
+  beqz(len, DONE);
+  lb(t0, Address(ary, 0));
+  bltz(t0, FOUND);
+  addi(ary, ary, 1);
+  subi(len, len, 1);
+  j(ALIGN);
+
+  bind(WORDS_START);
+  mv(tmp2, (int64_t)0x8080808080808080ULL);
+  bind(WORDS);                  // aligned words while 8 or more bytes are left
+  subi(t0, len, 8);
+  bltz(t0, TAIL);
+  ld(tmp1, Address(ary, 0));
+  andr(tmp1, tmp1, tmp2);
+  bnez(tmp1, FOUND);            // a negative byte in this word
+  addi(ary, ary, 8);
+  mv(len, t0);
+  j(WORDS);
+
+  bind(TAIL);                   // the last 0-7 bytes
+  beqz(len, DONE);
+  lb(t0, Address(ary, 0));
+  bltz(t0, FOUND);
+  addi(ary, ary, 1);
+  subi(len, len, 1);
+  j(TAIL);
+
+  bind(FOUND);
+  sub(result, result, len);     // bytes before the byte (or word) that holds a negative one
+  sext(result, result, 32);
+  bind(DONE);
+  BLOCK_COMMENT("} count_positives");
+}
+
 // Compare Strings
 
 // For Strings we're passed the address of the first characters in a1 and a2

@@ -95,6 +95,9 @@
   int arrays_hashcode_elsize(BasicType eltype);
   void arrays_hashcode_elload(Register dst, Address src, BasicType eltype);
 
+  void count_positives(Register ary, Register len, Register result,
+                       Register tmp1, Register tmp2);
+
   void string_equals(Register r1, Register r2,
                      Register result, Register cnt1);
 
