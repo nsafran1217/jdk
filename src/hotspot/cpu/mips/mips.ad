@@ -3420,7 +3420,7 @@ opclass memory(indirect, indOffI, indOffL, indirectN, indOffIN, indOffLN);
 // consume the result of the L2I as an iRegI input. That's a shame since
 // the addiw is actually redundant but its not too costly.
 
-opclass iRegIorL2I(iRegI, iRegL2I);
+opclass iRegIorL2I(iRegI);   // MIPS: no iRegL2I (see port-ad.py)
 opclass iRegIorL(iRegI, iRegL);
 opclass iRegNorP(iRegN, iRegP);
 opclass iRegILNP(iRegI, iRegL, iRegN, iRegP);
@@ -5740,20 +5740,7 @@ instruct addI_reg_imm(iRegINoSp dst, iRegIorL2I src1, immIAdd src2) %{
   ins_pipe(ialu_reg_imm);
 %}
 
-instruct addI_reg_imm_l2i(iRegINoSp dst, iRegL src1, immIAdd src2) %{
-  match(Set dst (AddI (ConvL2I src1) src2));
-
-  ins_cost(ALU_COST);
-  format %{ "addiw  $dst, $src1, $src2\t#@addI_reg_imm_l2i" %}
-
-  ins_encode %{
-    __ addiw(as_Register($dst$$reg),
-             as_Register($src1$$reg),
-             $src2$$constant);
-  %}
-
-  ins_pipe(ialu_reg_imm);
-%}
+// MIPS: addI_reg_imm_l2i dropped (addiu on a long register; see port-ad.py)
 
 // Pointer Addition
 instruct addP_reg_reg(iRegPNoSp dst, iRegP src1, iRegL src2) %{
@@ -7341,10 +7328,10 @@ instruct convP2I(iRegINoSp dst, iRegP src) %{
   match(Set dst (ConvL2I (CastP2X src)));
 
   ins_cost(ALU_COST * 2);
-  format %{ "zext $dst, $src, 32\t# ptr -> int, #@convP2I" %}
+  format %{ "sext $dst, $src, 32\t# ptr -> int, #@convP2I" %}
 
   ins_encode %{
-    __ zext($dst$$Register, $src$$Register, 32);
+    __ sext($dst$$Register, $src$$Register, 32);   // MIPS: ints are sign-extended
   %}
 
   ins_pipe(ialu_reg);
@@ -7358,10 +7345,10 @@ instruct convN2I(iRegINoSp dst, iRegN src)
   match(Set dst (ConvL2I (CastP2X (DecodeN src))));
 
   ins_cost(ALU_COST);
-  format %{ "mv  $dst, $src\t# compressed ptr -> int, #@convN2I" %}
+  format %{ "sext  $dst, $src, 32\t# compressed ptr -> int, #@convN2I" %}
 
   ins_encode %{
-    __ mv($dst$$Register, $src$$Register);
+    __ sext($dst$$Register, $src$$Register, 32);   // MIPS: ints are sign-extended
   %}
 
   ins_pipe(ialu_reg);

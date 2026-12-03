@@ -3393,7 +3393,7 @@ void TemplateTable::invokeinterface(int byte_no) {
 
   // Get declaring interface class from method, and itable index
   __ load_method_holder(Rtos, xmethod);
-  __ lwu(xmethod, Address(xmethod, Method::itable_index_offset()));
+  __ lw(xmethod, Address(xmethod, Method::itable_index_offset()));   // MIPS: lw, a negative int for subw
   __ subw(xmethod, xmethod, Method::itable_index_max);
   __ negw(xmethod, xmethod);
 
