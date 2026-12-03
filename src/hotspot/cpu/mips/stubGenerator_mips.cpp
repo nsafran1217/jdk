@@ -25,7 +25,10 @@
 #include "gc/shared/modRefBarrierSet.inline.hpp"
 #include "gc/shared/barrierSetAssembler.hpp"
 #include "gc/shared/barrierSetNMethod.hpp"
-#include "oops/compressedOops.hpp"
+#include "oops/compressedOops.inline.hpp"
+#include "oops/klass.inline.hpp"
+#include "oops/objArrayKlass.hpp"
+#include "oops/typeArrayKlass.hpp"
 #include "runtime/frame.inline.hpp"
 #include "runtime/javaThread.hpp"
 #include "runtime/sharedRuntime.hpp"
@@ -56,6 +59,96 @@ JRT_LEAF(void, mips_oop_arraycopy(HeapWord* src, HeapWord* dst, size_t count))
   if (bs->is_a(BarrierSet::ModRef)) {
     barrier_set_cast<ModRefBarrierSet>(bs)->write_ref_array(dst, count);
   }
+JRT_END
+
+// StubRoutines::checkcast_arraycopy, in C (C1 and C2 call it as a leaf): copies count oops
+// forwards from src to dst (different arrays), checking that each non-null one is a ckval;
+// stops at the first that is not. Returns 0 when all were copied, else ~K for K copied: the
+// caller's slow path does the rest and throws. Without it, C2 sent every such copy
+// (Collection.toArray(T[]), ...) through the runtime's System.arraycopy. ckoff (ckval's
+// super_check_offset) is not needed: is_subtype_of reads it.
+JRT_LEAF(jint, mips_checkcast_arraycopy(HeapWord* src, HeapWord* dst, size_t count,
+                                        size_t ckoff, Klass* ckval))
+  size_t i = 0;
+  if (UseCompressedOops) {
+    narrowOop* s = (narrowOop*)src;
+    narrowOop* d = (narrowOop*)dst;
+    for (; i < count; i++) {
+      narrowOop n = s[i];
+      if (!CompressedOops::is_null(n) &&
+          !CompressedOops::decode_raw_not_null(n)->klass()->is_subtype_of(ckval)) {
+        break;
+      }
+      d[i] = n;
+    }
+  } else {
+    oopDesc** s = (oopDesc**)src;
+    oopDesc** d = (oopDesc**)dst;
+    for (; i < count; i++) {
+      oopDesc* o = s[i];
+      if (o != nullptr && !o->klass()->is_subtype_of(ckval)) {
+        break;
+      }
+      d[i] = o;
+    }
+  }
+  if (i > 0) {
+    BarrierSet* bs = BarrierSet::barrier_set();
+    if (bs->is_a(BarrierSet::ModRef)) {
+      barrier_set_cast<ModRefBarrierSet>(bs)->write_ref_array(dst, i);
+    }
+  }
+  return i == count ? 0 : ~(jint)i;
+JRT_END
+
+// StubRoutines::generic_arraycopy, in C: System.arraycopy when the compiler doesn't know the
+// arrays' types. Returns 0 when done, -1 when a check fails (the caller's slow path, the
+// runtime's System.arraycopy, then throws), ~K when an object copy stopped after K elements.
+JRT_LEAF(jint, mips_generic_arraycopy(oopDesc* src, jint src_pos, oopDesc* dst, jint dst_pos,
+                                      jint length))
+  if (src == nullptr || dst == nullptr || src_pos < 0 || dst_pos < 0 || length < 0) {
+    return -1;
+  }
+  Klass* sk = src->klass();
+  Klass* dk = dst->klass();
+  if (!sk->is_array_klass() || !dk->is_array_klass()) {
+    return -1;
+  }
+  arrayOop s = (arrayOop)src;
+  arrayOop d = (arrayOop)dst;
+  if ((jlong)src_pos + length > s->length() || (jlong)dst_pos + length > d->length()) {
+    return -1;
+  }
+  if (sk->is_typeArray_klass()) {
+    if (sk != dk) {
+      return -1;
+    }
+    BasicType t = TypeArrayKlass::cast(sk)->element_type();
+    int es = type2aelembytes(t);
+    address from = (address)src + arrayOopDesc::base_offset_in_bytes(t) + (size_t)src_pos * es;
+    address to   = (address)dst + arrayOopDesc::base_offset_in_bytes(t) + (size_t)dst_pos * es;
+    switch (es) {
+      case 1: Copy::conjoint_jbytes(from, to, length); break;
+      case 2: Copy::conjoint_jshorts_atomic((jshort*)from, (jshort*)to, length); break;
+      case 4: Copy::conjoint_jints_atomic((jint*)from, (jint*)to, length); break;
+      case 8: Copy::conjoint_jlongs_atomic((jlong*)from, (jlong*)to, length); break;
+      default: ShouldNotReachHere();
+    }
+    return 0;
+  }
+  if (!sk->is_objArray_klass() || !dk->is_objArray_klass()) {
+    return -1;
+  }
+  if (length == 0) {
+    return 0;
+  }
+  HeapWord* from = (HeapWord*)((address)src + arrayOopDesc::base_offset_in_bytes(T_OBJECT) + (size_t)src_pos * heapOopSize);
+  HeapWord* to   = (HeapWord*)((address)dst + arrayOopDesc::base_offset_in_bytes(T_OBJECT) + (size_t)dst_pos * heapOopSize);
+  if (sk == dk || sk->is_subtype_of(dk)) {
+    mips_oop_arraycopy(from, to, length);
+    return 0;
+  }
+  return mips_checkcast_arraycopy(from, to, length, 0, ObjArrayKlass::cast(dk)->element_klass());
 JRT_END
 
 class StubGenerator: public StubCodeGenerator {
@@ -412,6 +505,9 @@ class StubGenerator: public StubCodeGenerator {
     StubRoutines::_oop_arraycopy                         = oop_copy;
     StubRoutines::_oop_disjoint_arraycopy_uninit         = oop_copy;
     StubRoutines::_oop_arraycopy_uninit                  = oop_copy;
+    StubRoutines::_checkcast_arraycopy        = CAST_FROM_FN_PTR(address, mips_checkcast_arraycopy);
+    StubRoutines::_checkcast_arraycopy_uninit = CAST_FROM_FN_PTR(address, mips_checkcast_arraycopy);
+    StubRoutines::_generic_arraycopy          = CAST_FROM_FN_PTR(address, mips_generic_arraycopy);
 
     BarrierSetNMethod* bs_nm = BarrierSet::barrier_set()->barrier_set_nmethod();
     if (bs_nm != nullptr) {

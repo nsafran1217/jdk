@@ -381,6 +381,68 @@ void os::print_register_info(outputStream *st, const void *context, int& continu
 // Stubs for things that would be in linux_zero.s if it existed.
 // You probably want to disassemble these monkeys to check they're ok.
 
+// Element copies that never tear an element (Java arraycopy of shorts, ints, longs and
+// narrow oops). When source and destination are equally aligned mod 8 the middle goes as
+// aligned 64-bit words, four a turn: each element lies inside one word, so it still moves
+// in one access. Volatile accesses keep GCC from turning the loops into memmove calls (whose
+// byte copies could tear). Overlap-safe: forwards when from > to, else backwards.
+template <typename T>
+static inline void irix_conjoint_atomic(const T* from, T* to, size_t count) {
+  typedef volatile uint64_t W;
+  if (from == to || count == 0) {
+    return;
+  }
+  const size_t es = sizeof(T);
+  const bool words = sizeof(T) < 8 && count * es >= 32 &&
+                     (((uintptr_t)from ^ (uintptr_t)to) & 7) == 0;
+  const volatile T* f;
+  volatile T* t;
+  if (from > to) {
+    f = from; t = to;
+    const volatile T* end = from + count;
+    if (words) {
+      while (((uintptr_t)f & 7) != 0) {
+        *t++ = *f++;
+      }
+      const volatile T* wend = (const volatile T*)((uintptr_t)end & ~(uintptr_t)7);
+      while ((const char*)wend - (const char*)f >= 32) {
+        W* wt = (W*)t; const W* wf = (const W*)f;
+        uint64_t a0 = wf[0], a1 = wf[1], a2 = wf[2], a3 = wf[3];
+        wt[0] = a0; wt[1] = a1; wt[2] = a2; wt[3] = a3;
+        f += 32 / es; t += 32 / es;
+      }
+      while (f < wend) {
+        *(W*)t = *(const W*)f;
+        f += 8 / es; t += 8 / es;
+      }
+    }
+    while (f < end) {
+      *t++ = *f++;
+    }
+  } else {
+    f = from + count; t = to + count;          // one past the end, going down
+    if (words) {
+      while (((uintptr_t)f & 7) != 0) {
+        *--t = *--f;
+      }
+      const volatile T* wstart = (const volatile T*)(((uintptr_t)from + 7) & ~(uintptr_t)7);
+      while ((const char*)f - (const char*)wstart >= 32) {
+        f -= 32 / es; t -= 32 / es;
+        W* wt = (W*)t; const W* wf = (const W*)f;
+        uint64_t a3 = wf[3], a2 = wf[2], a1 = wf[1], a0 = wf[0];
+        wt[3] = a3; wt[2] = a2; wt[1] = a1; wt[0] = a0;
+      }
+      while (f > wstart) {
+        f -= 8 / es; t -= 8 / es;
+        *(W*)t = *(const W*)f;
+      }
+    }
+    while (f > from) {
+      *--t = *--f;
+    }
+  }
+}
+
 extern "C" {
   int SpinPause() {
       return -1; // silence compile warnings
@@ -388,46 +450,13 @@ extern "C" {
 
 
   void _Copy_conjoint_jshorts_atomic(const jshort* from, jshort* to, size_t count) {
-    if (from > to) {
-      const jshort *end = from + count;
-      while (from < end)
-        *(to++) = *(from++);
-    }
-    else if (from < to) {
-      const jshort *end = from;
-      from += count - 1;
-      to   += count - 1;
-      while (from >= end)
-        *(to--) = *(from--);
-    }
+    irix_conjoint_atomic(from, to, count);
   }
   void _Copy_conjoint_jints_atomic(const jint* from, jint* to, size_t count) {
-    if (from > to) {
-      const jint *end = from + count;
-      while (from < end)
-        *(to++) = *(from++);
-    }
-    else if (from < to) {
-      const jint *end = from;
-      from += count - 1;
-      to   += count - 1;
-      while (from >= end)
-        *(to--) = *(from--);
-    }
+    irix_conjoint_atomic(from, to, count);
   }
   void _Copy_conjoint_jlongs_atomic(const jlong* from, jlong* to, size_t count) {
-    if (from > to) {
-      const jlong *end = from + count;
-      while (from < end)
-        atomic_copy64(from++, to++);
-    }
-    else if (from < to) {
-      const jlong *end = from;
-      from += count - 1;
-      to   += count - 1;
-      while (from >= end)
-        atomic_copy64(from--, to--);
-    }
+    irix_conjoint_atomic(from, to, count);       // 64-bit loads and stores (N64)
   }
 
   void _Copy_arrayof_conjoint_bytes(const HeapWord* from,
