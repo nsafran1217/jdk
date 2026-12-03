@@ -1592,6 +1592,14 @@ void PosixSignals::hotspot_sigmask(Thread* thread) {
   pthread_sigmask(SIG_UNBLOCK, unblocked_signals(), nullptr);
 
   if (!ReduceSignalUsage) {
+#ifdef IRIX
+    // IRIX libpthread (M:N) has the kernel deliver a process signal to a vp whose mask, the
+    // mask of the pthread it runs, allows it. The VM thread mostly waits off any vp, so a
+    // BREAK_SIGNAL stayed pending until it next ran, and several SIGQUITs merged into one
+    // dump. UserHandler only counts the signal and posts the Signal Dispatcher's semaphore,
+    // which any thread can do: leave it unblocked everywhere.
+    pthread_sigmask(SIG_UNBLOCK, vm_signals(), nullptr);
+#else
     if (thread->is_VM_thread()) {
       // Only the VM thread handles BREAK_SIGNAL ...
       pthread_sigmask(SIG_UNBLOCK, vm_signals(), nullptr);
@@ -1599,6 +1607,7 @@ void PosixSignals::hotspot_sigmask(Thread* thread) {
       // ... all other threads block BREAK_SIGNAL
       pthread_sigmask(SIG_BLOCK, vm_signals(), nullptr);
     }
+#endif
   }
 }
 
