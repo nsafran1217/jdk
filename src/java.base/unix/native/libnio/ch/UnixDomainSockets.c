@@ -52,6 +52,13 @@
 
 jbyteArray sockaddrToUnixAddressBytes(JNIEnv *env, struct sockaddr_un *sa, socklen_t len)
 {
+#ifdef IRIX
+    // IRIX's getsockname/getpeername/accept give an unnamed AF_UNIX address
+    // (an unbound client's) as length 0 and leave the buffer untouched.
+    if (len < (socklen_t)offsetof(struct sockaddr_un, sun_path)) {
+        return (*env)->NewByteArray(env, 0);
+    }
+#endif
     if (sa->sun_family == AF_UNIX) {
         int namelen;
         if (ZERO_PATHLEN(len)) {

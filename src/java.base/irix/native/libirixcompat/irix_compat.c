@@ -23,6 +23,7 @@
 #include <dlfcn.h>
 #include <rld_interface.h>
 #include <sys/sysmp.h>
+#include <sys/sysget.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
@@ -211,11 +212,19 @@ COMPAT int irix_unsetenv(const char *name) {
   return 0;
 }
 
-/* The kernel's 1/5/15 minute load averages, scaled by 1024 (sysmp(MP_SAGET, MPSA_...) has no
-   load average; /dev/kmem avenrun needs root). Not available: say so. */
+/* The kernel's 1/5/15 minute load averages, avenrun[3] scaled by 1024, read as IRIX's top
+   does: sysget(SGT_KSYM) of "avenrun" (no privilege needed, unlike /dev/kmem). */
 COMPAT int irix_getloadavg(double loadavg[], int nelem) {
-  (void)loadavg; (void)nelem;
-  return -1;
+  __int32_t av[3];
+  sgt_cookie_t ck;
+  int i;
+  if (nelem <= 0) return 0;
+  SGT_COOKIE_INIT(&ck);
+  SGT_COOKIE_SET_KSYM(&ck, KSYM_AVENRUN);
+  if (sysget(SGT_KSYM, (char *)av, (int)sizeof av, SGT_READ, &ck) != (int)sizeof av) return -1;
+  if (nelem > 3) nelem = 3;
+  for (i = 0; i < nelem; i++) loadavg[i] = av[i] / 1024.0;
+  return nelem;
 }
 
 COMPAT int irix_posix_memalign(void **res, size_t align, size_t size) {

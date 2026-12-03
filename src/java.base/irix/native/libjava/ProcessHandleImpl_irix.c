@@ -76,9 +76,32 @@ pid_t os_getParentPidAndTimings(JNIEnv *env, pid_t pid, jlong *total, jlong *sta
     return info.pr_ppid;
 }
 
+/*
+ * The executable, for Info.command(): IRIX's /proc has no link to it (Linux's
+ * /proc/<pid>/exe), so use argv[0] from pr_psargs when it is an absolute path
+ * to an executable file (it is for anything started by its full path, as the
+ * JDK's launcher and ProcessBuilder with a full path are). NULL otherwise, or
+ * if a pending exception.
+ */
+static jstring commandOf(JNIEnv *env, const char *prargs) {
+    char path[PRARGSZ + 1];
+    struct stat st;
+    size_t n = strcspn(prargs, " ");
+    if (prargs[0] != '/' || n == 0 || n > PRARGSZ) {
+        return NULL;
+    }
+    memcpy(path, prargs, n);
+    path[n] = '\0';
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || access(path, X_OK) != 0) {
+        return NULL;
+    }
+    return JNU_NewStringPlatform(env, path);
+}
+
 void os_getCmdlineAndUserInfo(JNIEnv *env, jobject jinfo, pid_t pid) {
     prpsinfo_t info;
     char prargs[PRARGSZ + 1];
+    jstring cmdexe;
 
     if (getPsinfo(pid, &info) < 0) {
         unix_fillArgArray(env, jinfo, 0, NULL, NULL, NULL, NULL);
@@ -97,7 +120,9 @@ void os_getCmdlineAndUserInfo(JNIEnv *env, jobject jinfo, pid_t pid) {
         strncpy(prargs, info.pr_fname, PRARGSZ);
         prargs[PRARGSZ] = '\0';
     }
-    unix_fillArgArray(env, jinfo, 0, NULL, NULL, NULL,
+    cmdexe = commandOf(env, prargs);
+    JNU_CHECK_EXCEPTION(env);
+    unix_fillArgArray(env, jinfo, 0, NULL, NULL, cmdexe,
                       prargs[0] == '\0' ? NULL : prargs);
 }
 
