@@ -710,7 +710,8 @@ void C2_MacroAssembler::string_indexof(Register haystack, Register needle,
                                        Register tmp5, Register tmp6,
                                        Register result, int ae)
 {
-  Unimplemented();   // mips's needs porting; Matcher keeps C2 off it
+  string_indexof_mips(haystack, needle, haystack_len, needle_len, 0,
+                      tmp1, tmp2, tmp3, tmp4, tmp5, result, ae);
 }
 
 // string_indexof
@@ -725,32 +726,241 @@ void C2_MacroAssembler::string_indexof_linearscan(Register haystack, Register ne
                                                Register tmp3, Register tmp4,
                                                int needle_con_cnt, Register result, int ae)
 {
-  Unimplemented();   // mips's needs porting; Matcher keeps C2 off it
+  assert(needle_con_cnt >= 1 && needle_con_cnt <= 4, "a needle of 1-4 elements");
+  string_indexof_mips(haystack, needle, haystack_len, noreg, needle_con_cnt,
+                      tmp1, tmp2, tmp3, tmp4, noreg, result, ae);
 }
 
-// Compare longwords
-void C2_MacroAssembler::string_compare_long_same_encoding(Register result, Register str1, Register str2,
-                                                  const bool isLL, Register cnt1, Register cnt2,
-                                                  Register tmp1, Register tmp2, Register tmp3,
-                                                  const int STUB_THRESHOLD, Label *STUB, Label *SHORT_STRING, Label *DONE) {
-  Unimplemented();   // mips's needs porting; Matcher keeps C2 off it
+// StringLatin1/StringUTF16.indexOf(haystack, needle): MIPS's own. The C2 node guarantees
+// 1 <= needle_len <= haystack_len (both in elements); ae is LL, UU or UL (haystack UTF-16,
+// needle Latin-1). The candidates for the needle's first element are scanned as
+// string_indexof_char does (elements up to 8-byte alignment, then aligned words tested exactly
+// for a lane equal to it); each candidate is then checked element by element (unrolled when
+// the needle's length is a constant, needle_con > 0). A failed candidate resumes the scan at
+// the next element.
+void C2_MacroAssembler::string_indexof_mips(Register hay, Register needle,
+                                            Register hay_len, Register needle_len, int needle_con,
+                                            Register tmp1, Register tmp2, Register tmp3,
+                                            Register tmp4, Register tmp5,
+                                            Register result, int ae)
+{
+  assert(ae != StrIntrinsicNode::LU, "no LU indexOf");
+  const bool hay_isL    = (ae == StrIntrinsicNode::LL);
+  const bool needle_isL = (ae != StrIntrinsicNode::UU);
+  const int hsize = hay_isL ? 1 : 2;
+  const int nsize = needle_isL ? 1 : 2;
+  const Register start   = result;      // the haystack's start, until the end
+  const Register end     = hay_len;     // one past the last candidate
+  const Register first   = tmp1;        // needle[0]
+  const Register pattern = tmp2;        // first in every lane
+  const Register mask    = tmp3;
+  const Register wend    = tmp4;        // end of the aligned words
+  const Register q       = tmp5;        // in the needle, while checking a candidate
+  const Register qend    = needle_len;
+  assert_different_registers(hay, needle, hay_len, tmp1, tmp2, tmp3, tmp4, result, t0, t1);
+  if (needle_con == 0) {
+    assert_different_registers(hay, needle, hay_len, needle_len, tmp1, tmp2, tmp3, tmp4, tmp5, result, t0, t1);
+  }
+  Label ALIGN, WORDS_START, WORDS, TAIL, HITWORD, CAND, CAND_LOOP, NEXT, FOUND, NOMATCH, DONE;
+
+  auto load_h = [&](Register dst, Address a) { hay_isL ? lbu(dst, a) : lhu(dst, a); };
+  auto load_n = [&](Register dst, Address a) { needle_isL ? lbu(dst, a) : lhu(dst, a); };
+
+  BLOCK_COMMENT("string_indexof {");
+  mv(start, hay);
+  // end = hay + (hay_len - needle_len + 1) * hsize
+  if (needle_con == 0) {
+    sub(end, hay_len, needle_len);
+  } else {
+    subi(end, hay_len, needle_con);
+  }
+  addi(end, end, 1);
+  blez(end, NOMATCH);
+  if (!hay_isL) {
+    slli(end, end, 1);
+  }
+  add(end, hay, end);
+  if (needle_con == 0) {
+    if (!needle_isL) {
+      slli(qend, needle_len, 1);
+      add(qend, needle, qend);
+    } else {
+      add(qend, needle, needle_len);
+    }
+  }
+  load_n(first, Address(needle, 0));
+  mv(pattern, first);                  // first in every lane
+  if (hay_isL) {
+    slli(t0, pattern, 8);
+    orr(pattern, pattern, t0);
+  }
+  slli(t0, pattern, 16);
+  orr(pattern, pattern, t0);
+  slli(t0, pattern, 32);
+  orr(pattern, pattern, t0);
+  mv(mask, (int64_t)(hay_isL ? UCONST64(0x7f7f7f7f7f7f7f7f) : UCONST64(0x7fff7fff7fff7fff)));
+
+  bind(ALIGN);                         // one element at a time up to an 8-byte boundary
+  beq(hay, end, NOMATCH);
+  andi(t0, hay, 7);
+  beqz(t0, WORDS_START);
+  load_h(t0, Address(hay, 0));
+  beq(t0, first, CAND);
+  bind(NEXT);
+  addi(hay, hay, hsize);
+  j(ALIGN);
+
+  bind(WORDS_START);                   // hay is aligned and below end
+  andi(wend, end, ~7);
+  beq(hay, wend, TAIL);
+  bind(WORDS);
+  ld(t0, Address(hay, 0));
+  xorr(t0, t0, pattern);               // a lane equal to first is now 0
+  andr(t1, t0, mask);
+  add(t1, t1, mask);
+  orr(t1, t1, t0);
+  nor_(t1, t1, mask);                  // the top bit of each zero lane
+  bnez(t1, HITWORD);
+  addi(hay, hay, 8);
+  bne(hay, wend, WORDS);
+
+  bind(TAIL);                          // the last 0-7 bytes of candidates
+  beq(hay, end, NOMATCH);
+  load_h(t0, Address(hay, 0));
+  beq(t0, first, CAND);
+  addi(hay, hay, hsize);
+  j(TAIL);
+
+  bind(HITWORD);                       // the word holds a candidate: find it
+  load_h(t0, Address(hay, 0));
+  beq(t0, first, CAND);
+  addi(hay, hay, hsize);
+  j(HITWORD);
+
+  bind(CAND);                         // hay[0] == needle[0]: the rest?
+  if (needle_con > 0) {
+    for (int i = 1; i < needle_con; i++) {
+      load_h(t0, Address(hay, i * hsize));
+      load_n(t1, Address(needle, i * nsize));
+      bne(t0, t1, NEXT);
+    }
+    j(FOUND);
+  } else {
+    addi(q, needle, nsize);
+    beq(q, qend, FOUND);
+    bind(CAND_LOOP);
+    sub(t1, q, needle);                // the same element in hay
+    if (hsize != nsize) {
+      slli(t1, t1, 1);
+    }
+    add(t1, hay, t1);
+    load_h(t0, Address(t1, 0));
+    load_n(t1, Address(q, 0));
+    bne(t0, t1, NEXT);
+    addi(q, q, nsize);
+    bne(q, qend, CAND_LOOP);
+  }
+
+  bind(FOUND);
+  sub(result, hay, start);
+  if (!hay_isL) {
+    srai(result, result, 1);
+  }
+  j(DONE);
+
+  bind(NOMATCH);
+  mv(result, -1);
+
+  bind(DONE);
+  BLOCK_COMMENT("} string_indexof");
 }
 
-// Compare longwords
-void C2_MacroAssembler::string_compare_long_different_encoding(Register result, Register str1, Register str2,
-                                               bool isLU, Register cnt1, Register cnt2,
-                                               Register tmp1, Register tmp2, Register tmp3,
-                                               const int STUB_THRESHOLD, Label *STUB, Label *DONE) {
-  Unimplemented();   // mips's needs porting; Matcher keeps C2 off it
-}
 
-// Compare strings.
+
+// StringLatin1/StringUTF16.compareTo: MIPS's own. The counts come in bytes; the result is
+// the difference of the first differing elements, else of the lengths in elements. Same
+// encodings compare aligned words (both arrays start at the same offset in their 8 bytes); a
+// word that differs, and the last 0-7 bytes, are compared element by element (MIPS IV has no
+// dclz to find the first difference in a word). Mixed encodings go element by element.
 void C2_MacroAssembler::string_compare(Register str1, Register str2,
                                        Register cnt1, Register cnt2, Register result,
                                        Register tmp1, Register tmp2, Register tmp3,
                                        int ae)
 {
-  Unimplemented();   // mips's needs porting; Matcher keeps C2 off it
+  assert_different_registers(str1, str2, cnt1, cnt2, result, tmp1, tmp2, tmp3, t0, t1);
+  const bool str1_isL = (ae == StrIntrinsicNode::LL || ae == StrIntrinsicNode::LU);
+  const bool str2_isL = (ae == StrIntrinsicNode::LL || ae == StrIntrinsicNode::UL);
+  const int size1 = str1_isL ? 1 : 2;
+  const int size2 = str2_isL ? 1 : 2;
+  const Register end1 = tmp1;          // str1 + the shorter length
+  const Register wend = tmp2;
+  Label MIN_OK, ALIGN, WORDS_START, WORDS, ELEMS, DONE;
+
+  auto load1 = [&](Register dst, Address a) { str1_isL ? lbu(dst, a) : lhu(dst, a); };
+  auto load2 = [&](Register dst, Address a) { str2_isL ? lbu(dst, a) : lhu(dst, a); };
+
+  BLOCK_COMMENT("string_compare {");
+  if (!str1_isL) {
+    srai(cnt1, cnt1, 1);
+  }
+  if (!str2_isL) {
+    srai(cnt2, cnt2, 1);
+  }
+  sub(result, cnt1, cnt2);             // the answer if one is a prefix of the other
+  ble(cnt2, cnt1, MIN_OK);
+  mv(cnt2, cnt1);                      // cnt2 = the shorter length
+  bind(MIN_OK);
+  if (!str1_isL) {
+    slli(end1, cnt2, 1);
+    add(end1, str1, end1);
+  } else {
+    add(end1, str1, cnt2);
+  }
+
+  if (str1_isL == str2_isL) {
+#ifdef ASSERT
+    Label align_ok;
+    xorr(t0, str1, str2);
+    andi(t0, t0, 7);
+    beqz(t0, align_ok);
+    stop("string_compare: different alignments");
+    bind(align_ok);
+#endif
+    bind(ALIGN);                       // elements up to an 8-byte boundary
+    beq(str1, end1, DONE);
+    andi(t0, str1, 7);
+    beqz(t0, WORDS_START);
+    load1(t0, Address(str1, 0));
+    load2(t1, Address(str2, 0));
+    addi(str1, str1, size1);
+    addi(str2, str2, size2);
+    beq(t0, t1, ALIGN);
+    sub(result, t0, t1);
+    j(DONE);
+
+    bind(WORDS_START);
+    andi(wend, end1, ~7);
+    beq(str1, wend, ELEMS);
+    bind(WORDS);
+    ld(t0, Address(str1, 0));
+    ld(t1, Address(str2, 0));
+    bne(t0, t1, ELEMS);                // the difference is in this word
+    addi(str1, str1, 8);
+    addi(str2, str2, 8);
+    bne(str1, wend, WORDS);
+  }
+
+  bind(ELEMS);
+  beq(str1, end1, DONE);
+  load1(t0, Address(str1, 0));
+  load2(t1, Address(str2, 0));
+  addi(str1, str1, size1);
+  addi(str2, str2, size2);
+  beq(t0, t1, ELEMS);
+  sub(result, t0, t1);
+
+  bind(DONE);
+  BLOCK_COMMENT("} string_compare");
 }
 
 void C2_MacroAssembler::arrays_equals(Register a1, Register a2,
