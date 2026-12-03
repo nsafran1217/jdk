@@ -685,7 +685,119 @@ void C2_MacroAssembler::string_compare(Register str1, Register str2,
 void C2_MacroAssembler::arrays_equals(Register a1, Register a2,
                                       Register tmp1, Register tmp2, Register tmp3,
                                       Register result, int elem_size) {
-  Unimplemented();   // mips's needs porting; Matcher keeps C2 off it
+  assert(elem_size == 1 || elem_size == 2, "must be char or byte");
+  assert_different_registers(a1, a2, result, tmp1, tmp2, tmp3, t0);
+
+  int elem_per_word = wordSize / elem_size;
+  int log_elem_size = exact_log2(elem_size);
+  int length_offset = arrayOopDesc::length_offset_in_bytes();
+  int base_offset   = arrayOopDesc::base_offset_in_bytes(elem_size == 2 ? T_CHAR : T_BYTE);
+
+  assert((base_offset % (UseCompactObjectHeaders ? 4 :
+                         (UseCompressedClassPointers ? 8 : 4))) == 0, "Must be");
+
+  Register cnt1 = tmp3;
+  Register cnt2 = tmp1;  // cnt2 only used in array length compare
+  Label DONE, SAME, NEXT_WORD, SHORT, TAIL03, TAIL01;
+
+  BLOCK_COMMENT("arrays_equals {");
+
+  // if (a1 == a2), return true
+  beq(a1, a2, SAME);
+
+  mv(result, false);
+  // if (a1 == nullptr || a2 == nullptr)
+  //     return false;
+  beqz(a1, DONE);
+  beqz(a2, DONE);
+
+  // if (a1.length != a2.length)
+  //      return false;
+  lwu(cnt1, Address(a1, length_offset));
+  lwu(cnt2, Address(a2, length_offset));
+  bne(cnt1, cnt2, DONE);
+
+  la(a1, Address(a1, base_offset));
+  la(a2, Address(a2, base_offset));
+
+  // Load 4 bytes once to compare for alignment before main loop.
+  if (true /* MIPS: no unaligned accesses */ && (base_offset % 8) != 0) {
+    subi(cnt1, cnt1, elem_per_word / 2);
+    bltz(cnt1, TAIL03);
+    lwu(tmp1, Address(a1));
+    lwu(tmp2, Address(a2));
+    addi(a1, a1, 4);
+    addi(a2, a2, 4);
+    bne(tmp1, tmp2, DONE);
+  }
+
+  // Check for short strings, i.e. smaller than wordSize.
+  subi(cnt1, cnt1, elem_per_word);
+  bltz(cnt1, SHORT);
+
+#ifdef ASSERT
+  if (true /* MIPS: no unaligned accesses */) {
+    Label align_ok;
+    orr(t0, a1, a2);
+    andi(t0, t0, 0x7);
+    beqz(t0, align_ok);
+    stop("bad alignment");
+    bind(align_ok);
+  }
+#endif
+
+  // Main 8 byte comparison loop.
+  bind(NEXT_WORD); {
+    ld(tmp1, Address(a1));
+    ld(tmp2, Address(a2));
+    subi(cnt1, cnt1, elem_per_word);
+    addi(a1, a1, wordSize);
+    addi(a2, a2, wordSize);
+    bne(tmp1, tmp2, DONE);
+  } bgez(cnt1, NEXT_WORD);
+
+  addi(tmp1, cnt1, elem_per_word);
+  beqz(tmp1, SAME);
+
+  bind(SHORT);
+  test_bit(tmp1, cnt1, 2 - log_elem_size);
+  beqz(tmp1, TAIL03); // 0-7 bytes left.
+  {
+    lwu(tmp1, Address(a1));
+    lwu(tmp2, Address(a2));
+    addi(a1, a1, 4);
+    addi(a2, a2, 4);
+    bne(tmp1, tmp2, DONE);
+  }
+
+  bind(TAIL03);
+  test_bit(tmp1, cnt1, 1 - log_elem_size);
+  beqz(tmp1, TAIL01); // 0-3 bytes left.
+  {
+    lhu(tmp1, Address(a1));
+    lhu(tmp2, Address(a2));
+    addi(a1, a1, 2);
+    addi(a2, a2, 2);
+    bne(tmp1, tmp2, DONE);
+  }
+
+  bind(TAIL01);
+  if (elem_size == 1) { // Only needed when comparing byte arrays.
+    test_bit(tmp1, cnt1, 0);
+    beqz(tmp1, SAME); // 0-1 bytes left.
+    {
+      lbu(tmp1, Address(a1));
+      lbu(tmp2, Address(a2));
+      bne(tmp1, tmp2, DONE);
+    }
+  }
+
+  bind(SAME);
+  mv(result, true);
+  // That's it.
+  bind(DONE);
+
+  BLOCK_COMMENT("} arrays_equals");
 }
 
 // Compare Strings
@@ -699,7 +811,101 @@ void C2_MacroAssembler::arrays_equals(Register a1, Register a2,
 void C2_MacroAssembler::string_equals(Register a1, Register a2,
                                       Register result, Register cnt1)
 {
-  Unimplemented();   // mips's needs porting; Matcher keeps C2 off it
+  Label SAME, DONE, SHORT, NEXT_WORD, TAIL03, TAIL01;
+  Register tmp1 = t0;
+  Register tmp2 = t1;
+
+  assert_different_registers(a1, a2, result, cnt1, tmp1, tmp2);
+
+  int base_offset = arrayOopDesc::base_offset_in_bytes(T_BYTE);
+
+  assert((base_offset % (UseCompactObjectHeaders ? 4 :
+                         (UseCompressedClassPointers ? 8 : 4))) == 0, "Must be");
+
+  BLOCK_COMMENT("string_equals {");
+
+  mv(result, false);
+
+  // Load 4 bytes once to compare for alignment before main loop.
+  if (true /* MIPS: no unaligned accesses */ && (base_offset % 8) != 0) {
+    subi(cnt1, cnt1, 4);
+    bltz(cnt1, TAIL03);
+    lwu(tmp1, Address(a1));
+    lwu(tmp2, Address(a2));
+    addi(a1, a1, 4);
+    addi(a2, a2, 4);
+    bne(tmp1, tmp2, DONE);
+  }
+
+  // Check for short strings, i.e. smaller than wordSize.
+  subi(cnt1, cnt1, wordSize);
+  bltz(cnt1, SHORT);
+
+#ifdef ASSERT
+  if (true /* MIPS: no unaligned accesses */) {
+    Label align_ok;
+    orr(t0, a1, a2);
+    andi(t0, t0, 0x7);
+    beqz(t0, align_ok);
+    stop("bad alignment");
+    bind(align_ok);
+  }
+#endif
+
+  // Main 8 byte comparison loop.
+  bind(NEXT_WORD); {
+    ld(tmp1, Address(a1));
+    ld(tmp2, Address(a2));
+    subi(cnt1, cnt1, wordSize);
+    addi(a1, a1, wordSize);
+    addi(a2, a2, wordSize);
+    bne(tmp1, tmp2, DONE);
+  } bgez(cnt1, NEXT_WORD);
+
+  addi(tmp1, cnt1, wordSize);
+  beqz(tmp1, SAME);
+
+  bind(SHORT);
+  // 0-7 bytes left.
+  test_bit(tmp1, cnt1, 2);
+  beqz(tmp1, TAIL03);
+  {
+    lwu(tmp1, Address(a1));
+    lwu(tmp2, Address(a2));
+    addi(a1, a1, 4);
+    addi(a2, a2, 4);
+    bne(tmp1, tmp2, DONE);
+  }
+
+  bind(TAIL03);
+  // 0-3 bytes left.
+  test_bit(tmp1, cnt1, 1);
+  beqz(tmp1, TAIL01);
+  {
+    lhu(tmp1, Address(a1));
+    lhu(tmp2, Address(a2));
+    addi(a1, a1, 2);
+    addi(a2, a2, 2);
+    bne(tmp1, tmp2, DONE);
+  }
+
+  bind(TAIL01);
+  // 0-1 bytes left.
+  test_bit(tmp1, cnt1, 0);
+  beqz(tmp1, SAME);
+  {
+    lbu(tmp1, Address(a1));
+    lbu(tmp2, Address(a2));
+    bne(tmp1, tmp2, DONE);
+  }
+
+  // Arrays are equal.
+  bind(SAME);
+  mv(result, true);
+
+  // That's it.
+  bind(DONE);
+  BLOCK_COMMENT("} string_equals");
 }
 
 // jdk.internal.util.ArraysSupport.vectorizedHashCode
@@ -708,15 +914,103 @@ void C2_MacroAssembler::arrays_hashcode(Register ary, Register cnt, Register res
                                         Register tmp4, Register tmp5, Register tmp6,
                                         BasicType eltype)
 {
-  Unimplemented();   // mips's needs porting; Matcher keeps C2 off it
+  assert_different_registers(ary, cnt, result, tmp1, tmp2, tmp3, tmp4, tmp5, tmp6, t0, t1);
+
+  const int elsize = arrays_hashcode_elsize(eltype);
+  const int chunks_end_shift = exact_log2(elsize);
+
+  switch (eltype) {
+  case T_BOOLEAN: BLOCK_COMMENT("arrays_hashcode(unsigned byte) {"); break;
+  case T_CHAR:    BLOCK_COMMENT("arrays_hashcode(char) {");          break;
+  case T_BYTE:    BLOCK_COMMENT("arrays_hashcode(byte) {");          break;
+  case T_SHORT:   BLOCK_COMMENT("arrays_hashcode(short) {");         break;
+  case T_INT:     BLOCK_COMMENT("arrays_hashcode(int) {");           break;
+  default:
+    ShouldNotReachHere();
+  }
+
+  // MIPS (R10000/R12000): MULT issues once every 6 cycles with 5-6 cycles latency (R10000
+  // manual, table 1-2): riscv's three multiplies per 4 elements were slower than C2's own
+  // loop. Here one multiply per 4 elements (31^^4 * h); the chunk's own part, Horner's rule
+  // by shift-and-subtract, runs beside it. (8 per multiply measured the same on biggreen: the
+  // shift-and-subtract chain is the limit; 4 leaves less to the one-by-one tail.)
+  const int stride = 4;
+  const Register pow31_4 = tmp1;
+  const Register scratch = tmp2;
+  const Register part    = tmp3;
+  const Register chunks  = tmp4;
+  const Register chunks_end = chunks;
+
+  Label DONE, TAIL, TAIL_LOOP, WIDE_LOOP;
+
+  // result has a value initially
+
+  beqz(cnt, DONE);
+
+  andi(chunks, cnt, ~(stride - 1));
+  beqz(chunks, TAIL);
+
+  mv(pow31_4, 923521);           // [31^^4]
+
+  slli(chunks_end, chunks, chunks_end_shift);
+  add(chunks_end, ary, chunks_end);
+  andi(cnt, cnt, stride - 1);    // don't forget about tail!
+
+  bind(WIDE_LOOP);
+  mulw(result, result, pow31_4); // 31^^4 * h
+  arrays_hashcode_elload(part, Address(ary, 0 * elsize), eltype);
+  for (int i = 1; i < stride; i++) {
+    Register e = (i & 1) ? t0 : t1;
+    arrays_hashcode_elload(e, Address(ary, i * elsize), eltype);
+    slliw(scratch, part, 5);
+    subw(part, scratch, part);   // 31 * part
+    addw(part, part, e);         //  + e[i]
+  }
+  addw(result, result, part);    // 31^^4 * h + 31^^3 * e[0] + 31^^2 * e[1] + 31 * e[2] + e[3]
+  addi(ary, ary, elsize * stride);
+  bne(ary, chunks_end, WIDE_LOOP);
+  beqz(cnt, DONE);
+
+  bind(TAIL);
+  slli(chunks_end, cnt, chunks_end_shift);
+  add(chunks_end, ary, chunks_end);
+
+  bind(TAIL_LOOP);
+  arrays_hashcode_elload(t0, Address(ary), eltype);
+  slliw(t1, result, 5);         // optimize 31 * result (MIPS: sll)
+  subw(result, t1, result);      // with result<<5 - result
+  addw(result, result, t0);
+  addi(ary, ary, elsize);
+  bne(ary, chunks_end, TAIL_LOOP);
+
+  bind(DONE);
+  BLOCK_COMMENT("} // arrays_hashcode");
 }
 
 int C2_MacroAssembler::arrays_hashcode_elsize(BasicType eltype) {
-  Unimplemented();   // mips's needs porting; Matcher keeps C2 off it
+  switch (eltype) {
+  case T_BOOLEAN: return sizeof(jboolean);
+  case T_BYTE:    return sizeof(jbyte);
+  case T_SHORT:   return sizeof(jshort);
+  case T_CHAR:    return sizeof(jchar);
+  case T_INT:     return sizeof(jint);
+  default:
+    ShouldNotReachHere();
+    return -1;
+  }
 }
 
 void C2_MacroAssembler::arrays_hashcode_elload(Register dst, Address src, BasicType eltype) {
-  Unimplemented();   // mips's needs porting; Matcher keeps C2 off it
+  switch (eltype) {
+  // T_BOOLEAN used as surrogate for unsigned byte
+  case T_BOOLEAN: lbu(dst, src);   break;
+  case T_BYTE:     lb(dst, src);   break;
+  case T_SHORT:    lh(dst, src);   break;
+  case T_CHAR:    lhu(dst, src);   break;
+  case T_INT:      lw(dst, src);   break;
+  default:
+    ShouldNotReachHere();
+  }
 }
 
 typedef void (Assembler::*conditional_branch_insn)(Register op1, Register op2, Label& label, bool is_far);

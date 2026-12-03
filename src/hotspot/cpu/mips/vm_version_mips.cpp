@@ -103,6 +103,11 @@ void VM_Version::initialize() {
     FLAG_SET_DEFAULT(UseVectorizedMismatchIntrinsic, false);
   }
 
+  // C2_MacroAssembler::arrays_hashcode (scalar, riscv's).
+  if (FLAG_IS_DEFAULT(UseVectorizedHashCodeIntrinsic)) {
+    FLAG_SET_DEFAULT(UseVectorizedHashCodeIntrinsic, true);
+  }
+
   // Only the linear secondary-supers scan is ported (macroAssembler_mips.cpp).
   FLAG_SET_DEFAULT(UseSecondarySupersTable, false);
 
