@@ -24,22 +24,28 @@ package sun.nio.ch;
 import java.io.IOException;
 
 /**
- * Default PollerProvider for IRIX.
- *
- * TODO(IRIX): virtual threads doing blocking socket I/O need a poll(2)-based
- * Poller. Until then creating one fails, which only affects virtual threads
- * that block on sockets.
+ * Default PollerProvider for IRIX: poll(2) pollers (PollPoller), in the system-threads
+ * poller mode only (poll(2) has no file descriptor for a sub-poller).
  */
 class DefaultPollerProvider extends PollerProvider {
     DefaultPollerProvider() { }
 
+    private static void checkMode(boolean subPoller) {
+        if (subPoller) {
+            throw new UnsupportedOperationException(
+                "jdk.pollerMode=VTHREAD_POLLERS is not supported on IRIX");
+        }
+    }
+
     @Override
     Poller readPoller(boolean subPoller) throws IOException {
-        throw new UnsupportedOperationException("No Poller on IRIX yet");
+        checkMode(subPoller);
+        return new PollPoller(true);
     }
 
     @Override
     Poller writePoller(boolean subPoller) throws IOException {
-        throw new UnsupportedOperationException("No Poller on IRIX yet");
+        checkMode(subPoller);
+        return new PollPoller(false);
     }
 }
