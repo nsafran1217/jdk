@@ -161,7 +161,7 @@
   }
 
   // Implements a variant of EncodeISOArrayNode that encode ASCII only
-  static const bool supports_encode_ascii_array = false;   // intrinsic not ported
+  static const bool supports_encode_ascii_array = true;    // encode_ascii_array (char_array_compress_mips)
 
   // Some architecture needs a helper to check for alltrue vector
   static constexpr bool vectortest_needs_second_argument(bool is_alltrue, bool is_predicate) {

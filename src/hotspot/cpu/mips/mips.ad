@@ -1580,10 +1580,6 @@ bool Matcher::match_rule_supported(int opcode) {
       }
       break;
 
-    case Op_StrCompressedCopy: // fall through
-    case Op_StrInflatedCopy:   // fall through
-    case Op_EncodeISOArray:
-      return false /* riscv UseRVV */;
 
     case Op_PopCountI:
     case Op_PopCountL:
@@ -9402,6 +9398,64 @@ instruct count_positives(iRegP_R11 ary, iRegI_R12 len, iRegI_R10 result,
   ins_encode %{
     __ count_positives($ary$$Register, $len$$Register, $result$$Register,
                        $tmp1$$Register, $tmp2$$Register);
+  %}
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct string_compress(iRegP_R12 src, iRegP_R11 dst, iRegI_R13 len, iRegI_R10 result,
+                         iRegLNoSp tmp1, iRegLNoSp tmp2)
+%{
+  match(Set result (StrCompressedCopy src (Binary dst len)));
+  effect(TEMP_DEF result, USE_KILL src, USE_KILL dst, USE_KILL len, TEMP tmp1, TEMP tmp2);
+
+  format %{ "String Compress $src,$dst -> $result	#@string_compress" %}
+  ins_encode %{
+    __ char_array_compress_mips($src$$Register, $dst$$Register, $len$$Register,
+                                $result$$Register, $tmp1$$Register, $tmp2$$Register, false);
+  %}
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct encode_iso_array(iRegP_R12 src, iRegP_R11 dst, iRegI_R13 len, iRegI_R10 result,
+                          iRegLNoSp tmp1, iRegLNoSp tmp2)
+%{
+  predicate(!((EncodeISOArrayNode*)n)->is_ascii());
+  match(Set result (EncodeISOArray src (Binary dst len)));
+  effect(TEMP_DEF result, USE_KILL src, USE_KILL dst, USE_KILL len, TEMP tmp1, TEMP tmp2);
+
+  format %{ "Encode ISO array $src,$dst,$len -> $result	#@encode_iso_array" %}
+  ins_encode %{
+    __ char_array_compress_mips($src$$Register, $dst$$Register, $len$$Register,
+                                $result$$Register, $tmp1$$Register, $tmp2$$Register, false);
+  %}
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct encode_ascii_array(iRegP_R12 src, iRegP_R11 dst, iRegI_R13 len, iRegI_R10 result,
+                            iRegLNoSp tmp1, iRegLNoSp tmp2)
+%{
+  predicate(((EncodeISOArrayNode*)n)->is_ascii());
+  match(Set result (EncodeISOArray src (Binary dst len)));
+  effect(TEMP_DEF result, USE_KILL src, USE_KILL dst, USE_KILL len, TEMP tmp1, TEMP tmp2);
+
+  format %{ "Encode ASCII array $src,$dst,$len -> $result	#@encode_ascii_array" %}
+  ins_encode %{
+    __ char_array_compress_mips($src$$Register, $dst$$Register, $len$$Register,
+                                $result$$Register, $tmp1$$Register, $tmp2$$Register, true);
+  %}
+  ins_pipe(pipe_class_memory);
+%}
+
+instruct string_inflate(Universe dummy, iRegP_R10 src, iRegP_R11 dst, iRegI_R12 len,
+                        iRegLNoSp tmp1, iRegLNoSp tmp2, iRegLNoSp tmp3)
+%{
+  match(Set dummy (StrInflatedCopy src (Binary dst len)));
+  effect(TEMP tmp1, TEMP tmp2, TEMP tmp3, USE_KILL src, USE_KILL dst, USE_KILL len);
+
+  format %{ "String Inflate $src,$dst	#@string_inflate" %}
+  ins_encode %{
+    __ byte_array_inflate_mips($src$$Register, $dst$$Register, $len$$Register,
+                               $tmp1$$Register, $tmp2$$Register, $tmp3$$Register);
   %}
   ins_pipe(pipe_class_memory);
 %}

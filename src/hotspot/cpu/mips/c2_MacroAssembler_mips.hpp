@@ -95,6 +95,12 @@
   void count_positives(Register ary, Register len, Register result,
                        Register tmp1, Register tmp2);
 
+  // Scalar, word at a time (riscv's are RVV-only).
+  void char_array_compress_mips(Register src, Register dst, Register len, Register result,
+                                Register tmp1, Register tmp2, bool ascii);
+  void byte_array_inflate_mips(Register src, Register dst, Register len,
+                               Register tmp1, Register tmp2, Register tmp3);
+
   void string_equals(Register r1, Register r2,
                      Register result, Register cnt1);
 

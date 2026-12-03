@@ -1130,6 +1130,127 @@ void C2_MacroAssembler::count_positives(Register ary, Register len, Register res
   BLOCK_COMMENT("} count_positives");
 }
 
+// StringUTF16.compress (StrCompressedCopy) and the ISO-8859-1/ASCII encoders (EncodeISOArray):
+// copy chars to bytes while each is <= limit (0xff, or 0x7f for ASCII); result = the number
+// copied (len if all were). One char at a time until src is 8-byte aligned; then, if dst is
+// 4-byte aligned, 4 chars per ld/sw (big-endian: 00c0 00c1 00c2 00c3 -> c0c1c2c3); a word
+// holding a char over the limit, and the tail, go back to single chars.
+void C2_MacroAssembler::char_array_compress_mips(Register src, Register dst, Register len,
+                                                 Register result, Register tmp1, Register tmp2,
+                                                 bool ascii) {
+  assert_different_registers(src, dst, len, result, tmp1, tmp2, t0);
+  Label ALIGN, WORDS_START, WORDS, ELEMS, END;
+  const int limit = ascii ? 0x7f : 0xff;
+
+  BLOCK_COMMENT("char_array_compress {");
+  mv(result, len);
+
+  bind(ALIGN);                  // single chars up to an 8-byte boundary of src
+  andi(t0, src, 7);
+  beqz(t0, WORDS_START);
+  beqz(len, END);
+  lhu(tmp1, Address(src, 0));
+  subi(t0, tmp1, limit + 1);
+  bgez(t0, END);                // char > limit: stop before it
+  sb(tmp1, Address(dst, 0));
+  addi(src, src, 2);
+  addi(dst, dst, 1);
+  subi(len, len, 1);
+  j(ALIGN);
+
+  bind(WORDS_START);
+  andi(t0, dst, 3);
+  bnez(t0, ELEMS);              // dst not co-aligned: single chars
+  mv(tmp2, ascii ? (int64_t)0xff80ff80ff80ff80ULL : (int64_t)0xff00ff00ff00ff00ULL);
+  bind(WORDS);                  // 4 chars at a time while 4 or more are left
+  subi(t0, len, 4);
+  bltz(t0, ELEMS);
+  ld(tmp1, Address(src, 0));
+  andr(t0, tmp1, tmp2);
+  bnez(t0, ELEMS);              // a char over the limit in this word: find it one by one
+  srli(t0, tmp1, 8);
+  orr(tmp1, tmp1, t0);          // 00 c0 c0 c1 c1 c2 c2 c3
+  srli(t0, tmp1, 32);
+  slli(t0, t0, 16);             // c0 c1 in bits 16-31 (bits above: ignored by sw)
+  andi(tmp1, tmp1, 0xffff);     // c2 c3
+  orr(tmp1, tmp1, t0);
+  sw(tmp1, Address(dst, 0));
+  addi(src, src, 8);
+  addi(dst, dst, 4);
+  subi(len, len, 4);
+  j(WORDS);
+
+  bind(ELEMS);                  // single chars to the end or to a char over the limit
+  beqz(len, END);
+  lhu(tmp1, Address(src, 0));
+  subi(t0, tmp1, limit + 1);
+  bgez(t0, END);
+  sb(tmp1, Address(dst, 0));
+  addi(src, src, 2);
+  addi(dst, dst, 1);
+  subi(len, len, 1);
+  j(ELEMS);
+
+  bind(END);
+  sub(result, result, len);     // chars copied: all but the len not done
+  sext(result, result, 32);
+  BLOCK_COMMENT("} char_array_compress");
+}
+
+// StringLatin1.inflate (StrInflatedCopy): bytes to chars (zero-extended). One byte at a time
+// until dst is 8-byte aligned; then, if src is 4-byte aligned, 4 bytes per lwu/sd
+// (b0b1b2b3 -> 00b0 00b1 00b2 00b3); the tail one at a time.
+void C2_MacroAssembler::byte_array_inflate_mips(Register src, Register dst, Register len,
+                                                Register tmp1, Register tmp2, Register tmp3) {
+  assert_different_registers(src, dst, len, tmp1, tmp2, tmp3, t0);
+  Label ALIGN, WORDS_START, WORDS, ELEMS, DONE;
+
+  BLOCK_COMMENT("byte_array_inflate {");
+  bind(ALIGN);                  // single bytes up to an 8-byte boundary of dst
+  andi(t0, dst, 7);
+  beqz(t0, WORDS_START);
+  beqz(len, DONE);
+  lbu(t0, Address(src, 0));
+  sh(t0, Address(dst, 0));
+  addi(src, src, 1);
+  addi(dst, dst, 2);
+  subi(len, len, 1);
+  j(ALIGN);
+
+  bind(WORDS_START);
+  andi(t0, src, 3);
+  bnez(t0, ELEMS);              // src not co-aligned: single bytes
+  mv(tmp2, (int64_t)0x0000ffff0000ffffULL);
+  mv(tmp3, (int64_t)0x00ff00ff00ff00ffULL);
+  bind(WORDS);                  // 4 bytes at a time while 4 or more are left
+  subi(t0, len, 4);
+  bltz(t0, ELEMS);
+  lwu(tmp1, Address(src, 0));   // b0 b1 b2 b3, zero-extended
+  slli(t0, tmp1, 16);
+  orr(tmp1, tmp1, t0);
+  andr(tmp1, tmp1, tmp2);       // 00 00 b0 b1 00 00 b2 b3
+  slli(t0, tmp1, 8);
+  orr(tmp1, tmp1, t0);
+  andr(tmp1, tmp1, tmp3);       // 00 b0 00 b1 00 b2 00 b3
+  sd(tmp1, Address(dst, 0));
+  addi(src, src, 4);
+  addi(dst, dst, 8);
+  subi(len, len, 4);
+  j(WORDS);
+
+  bind(ELEMS);                  // the tail
+  beqz(len, DONE);
+  lbu(t0, Address(src, 0));
+  sh(t0, Address(dst, 0));
+  addi(src, src, 1);
+  addi(dst, dst, 2);
+  subi(len, len, 1);
+  j(ELEMS);
+
+  bind(DONE);
+  BLOCK_COMMENT("} byte_array_inflate");
+}
+
 // Compare Strings
 
 // For Strings we're passed the address of the first characters in a1 and a2
