@@ -1731,12 +1731,16 @@ int MacroAssembler::ic_check(int end_alignment) {
   align(end_alignment, ic_check_size());
   int uep_offset = offset();
 
+  // CompiledICData::_speculated_klass is a uintptr_t holding the narrow klass zero-extended
+  // when class pointers are compressed. Load all 64 bits: riscv's lwu reads its low half there
+  // (little-endian), here it would read the high half (0), and every call through a
+  // monomorphic inline cache missed and went to the runtime (~80us each on biggreen).
   if (UseCompactObjectHeaders) {
     load_narrow_klass_compact(tmp1, receiver);
-    lwu(tmp2, Address(data, CompiledICData::speculated_klass_offset()));
+    ld(tmp2, Address(data, CompiledICData::speculated_klass_offset()));
   } else if (UseCompressedClassPointers) {
     lwu(tmp1, Address(receiver, oopDesc::klass_offset_in_bytes()));
-    lwu(tmp2, Address(data, CompiledICData::speculated_klass_offset()));
+    ld(tmp2, Address(data, CompiledICData::speculated_klass_offset()));
   } else {
     ld(tmp1, Address(receiver, oopDesc::klass_offset_in_bytes()));
     ld(tmp2, Address(data, CompiledICData::speculated_klass_offset()));
