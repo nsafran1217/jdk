@@ -1273,6 +1273,17 @@ void os::init(void) {
 
   Irix::initialize_system_info();
 
+  // IRIX libpthread is M:N (eoe/lib/libpthread/src/vp.c): it starts with one kernel execution
+  // vehicle ("VP") and adds more only when its sampling sees a long ready queue, and threads
+  // sharing a VP switch late. A busy Java thread then kept the compiler threads off the CPU for
+  // seconds to minutes: hot loops stayed interpreted (LongAdderDemo -shortrun: 21 s, 183 s
+  // under jtreg; 1.2 s with 4 VPs). A fixed concurrency gives the threads kernel entities that
+  // the IRIX scheduler preempts. PT_ITC, libpthread's own setting, takes precedence.
+  // tools/gate/FINDINGS.md "libpthread scheduling".
+  if (::getenv("PT_ITC") == nullptr) {
+    ::pthread_setconcurrency(MAX2(4, 2 * processor_count()));
+  }
+
   // _main_thread points to the thread that created/loaded the JVM.
   Irix::_main_thread = pthread_self();
 
