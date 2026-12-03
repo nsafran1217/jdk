@@ -311,7 +311,12 @@ void MetaspaceShared::initialize_for_static_dump() {
   _requested_base_address = compute_shared_base(cds_max);
   SharedBaseAddress = (size_t)_requested_base_address;
 
+#ifdef IRIX
+  // IRIX caps a process's address space at 2 GB (RLIMIT_VMEM): 3 GB can't be reserved.
+  size_t symbol_rs_size = 256 * M;
+#else
   size_t symbol_rs_size = LP64_ONLY(3 * G) NOT_LP64(128 * M);
+#endif
   _symbol_rs = MemoryReserver::reserve(symbol_rs_size,
                                        os::vm_allocation_granularity(),
                                        os::vm_page_size(),

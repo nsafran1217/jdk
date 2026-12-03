@@ -320,7 +320,10 @@ static constexpr bool can_mprotect_archive_space = NOT_AIX(true) AIX_ONLY(false)
 // Protect a zone a the start of the encoding range
 void CompressedKlassPointers::establish_protection_zone(address addr, size_t size) {
   assert(_protection_zone_size == 0, "just once");
-  assert(addr == base(), "Protection zone not at start of encoding range?");
+  // A zero-based encoding is possible too: without an archived heap or compact headers
+  // (IRIX builds: no G1, so no CDS heap) the JVM chooses the encoding freely, and narrow Klass 0
+  // then decodes to null; the zone is just a guard at the archive's start.
+  assert(addr == base() || base() == nullptr, "Protection zone not at start of encoding range?");
   assert(size > 0 && is_aligned(size, os::vm_page_size()), "Protection zone not page sized");
   const bool rc = can_mprotect_archive_space && os::protect_memory((char*)addr, size, os::MEM_PROT_NONE, false);
   log_info(metaspace)("%s Narrow Klass Protection zone " RANGEFMT,
