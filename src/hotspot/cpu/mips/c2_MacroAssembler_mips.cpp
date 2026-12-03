@@ -603,25 +603,96 @@ void C2_MacroAssembler::fast_unlock_lightweight(Register obj, Register box,
   // C2 uses the value of flag (0 vs !0) to determine the continuation.
 }
 
-// short string
-// StringUTF16.indexOfChar
-// StringLatin1.indexOfChar
+// StringUTF16.indexOfChar / StringLatin1.indexOfChar. MIPS's own (riscv's word test can flag
+// lanes after a match, which on big-endian come first in memory, and finds the match with a
+// count of trailing zeros). Elements one at a time up to 8-byte alignment; then aligned words,
+// each XORed with ch in every lane and tested exactly for a zero lane:
+//   ~(((x & 0x7f..) + 0x7f..) | x | 0x7f..) != 0   (no carry crosses a lane);
+// a word with a hit, and the last 0-7 bytes, go back to one element at a time.
 void C2_MacroAssembler::string_indexof_char_short(Register str1, Register cnt1,
                                                   Register ch, Register result,
                                                   bool isL)
 {
-  Unimplemented();   // mips's needs porting; Matcher keeps C2 off it
+  ShouldNotCallThis();   // MIPS: string_indexof_char does it all
 }
 
-// StringUTF16.indexOfChar
-// StringLatin1.indexOfChar
 void C2_MacroAssembler::string_indexof_char(Register str1, Register cnt1,
                                             Register ch, Register result,
                                             Register tmp1, Register tmp2,
                                             Register tmp3, Register tmp4,
                                             bool isL)
 {
-  Unimplemented();   // mips's needs porting; Matcher keeps C2 off it
+  assert_different_registers(str1, cnt1, ch, result, tmp1, tmp2, tmp3, tmp4, t0, t1);
+  Label ALIGN, WORDS_START, WORDS, ELEMS, FOUND, NOMATCH, DONE;
+  const int elsize = isL ? 1 : 2;
+  const Register start   = tmp4;
+  const Register end     = cnt1;
+  const Register pattern = tmp1;
+  const Register mask    = tmp2;
+  const Register wend    = tmp3;
+
+  BLOCK_COMMENT("string_indexof_char {");
+  mv(start, str1);
+  if (!isL) {
+    slli(end, cnt1, 1);
+    add(end, str1, end);
+  } else {
+    add(end, str1, cnt1);
+  }
+
+  bind(ALIGN);                         // one element at a time up to an 8-byte boundary
+  beq(str1, end, NOMATCH);
+  andi(t0, str1, 7);
+  beqz(t0, WORDS_START);
+  isL ? lbu(t0, Address(str1, 0)) : lhu(t0, Address(str1, 0));
+  beq(t0, ch, FOUND);
+  addi(str1, str1, elsize);
+  j(ALIGN);
+
+  bind(WORDS_START);
+  andi(wend, end, ~7);                 // aligned words up to here (str1 <= wend)
+  beq(str1, wend, ELEMS);
+  mv(pattern, ch);                     // ch in every lane
+  if (isL) {
+    slli(t0, pattern, 8);
+    orr(pattern, pattern, t0);
+  }
+  slli(t0, pattern, 16);
+  orr(pattern, pattern, t0);
+  slli(t0, pattern, 32);
+  orr(pattern, pattern, t0);
+  mv(mask, (int64_t)(isL ? UCONST64(0x7f7f7f7f7f7f7f7f) : UCONST64(0x7fff7fff7fff7fff)));
+
+  bind(WORDS);
+  ld(t0, Address(str1, 0));
+  xorr(t0, t0, pattern);               // a matching lane is now 0
+  andr(t1, t0, mask);
+  add(t1, t1, mask);
+  orr(t1, t1, t0);
+  nor_(t1, t1, mask);                  // the top bit of each zero lane
+  bnez(t1, ELEMS);                     // a hit in this word: find it one element at a time
+  addi(str1, str1, 8);
+  bne(str1, wend, WORDS);
+
+  bind(ELEMS);                         // one element at a time to the end
+  beq(str1, end, NOMATCH);
+  isL ? lbu(t0, Address(str1, 0)) : lhu(t0, Address(str1, 0));
+  beq(t0, ch, FOUND);
+  addi(str1, str1, elsize);
+  j(ELEMS);
+
+  bind(FOUND);
+  sub(result, str1, start);
+  if (!isL) {
+    srai(result, result, 1);
+  }
+  j(DONE);
+
+  bind(NOMATCH);
+  mv(result, -1);
+
+  bind(DONE);
+  BLOCK_COMMENT("} string_indexof_char");
 }
 
 typedef void (MacroAssembler::* load_chr_insn)(Register rd, const Address &adr, Register temp);
