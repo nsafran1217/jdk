@@ -2396,8 +2396,13 @@ void MacroAssembler::set_narrow_klass(Register dst, Klass* k) {
   assert (oop_recorder() != nullptr, "this assembler needs an OopRecorder");
   int index = oop_recorder()->find_index(k);
   relocate(metadata_Relocation::spec(index));
-  li32_narrow(dst, CompressedKlassPointers::encode(k));
-  zext(dst, dst, 32);
+  narrowKlass nk = CompressedKlassPointers::encode(k);
+  li32_narrow(dst, nk);
+  // lui sign-extends: zero-extend only a value with bit 31 set. A klass never moves, so the
+  // relocation never patches a different value in (it only rewrites the lui/ori pair).
+  if ((nk & 0x80000000u) != 0) {
+    zext(dst, dst, 32);
+  }
 }
 
 // ClearArray: store zero doublewords. Returns the code position (riscv returns nullptr when

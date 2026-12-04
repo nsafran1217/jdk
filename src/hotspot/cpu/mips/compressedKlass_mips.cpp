@@ -23,13 +23,19 @@
  *
  */
 
+#include "memory/metaspace.hpp"
 #include "oops/compressedKlass.hpp"
 #include "utilities/globalDefinitions.hpp"
 
-// A base below 4 GB allows unscaled encoding (base 0, shift 0); failing that, a 4 GB-aligned
-// base below 2^47, which li48 materializes (IRIX N64 user addresses are below 2^40).
+// A base below 4 GB allows unscaled encoding (base 0, shift 0); below 2 GB first, where a narrow
+// klass constant is lui+ori with no zero-extension (MacroAssembler::set_narrow_klass: two
+// instructions fewer in every C2 type check). Failing that, a 4 GB-aligned base below 2^47,
+// which li48 materializes (IRIX N64 user addresses are below 2^40).
 char* CompressedKlassPointers::reserve_address_space_for_compressed_classes(size_t size, bool aslr, bool optimize_for_zero_base) {
-  char* result = reserve_address_space_for_unscaled_encoding(size, aslr);
+  char* result = reserve_address_space_X(0, nth_bit(31), size, Metaspace::reserve_alignment(), aslr);
+  if (result == nullptr) {
+    result = reserve_address_space_for_unscaled_encoding(size, aslr);
+  }
   if (result == nullptr) {
     const uintptr_t from = nth_bit(32);
     constexpr uintptr_t to = nth_bit(47);
