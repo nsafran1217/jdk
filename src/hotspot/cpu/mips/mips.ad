@@ -1672,7 +1672,8 @@ OptoRegPair Matcher::vector_return_value(uint ideal_reg) {
 // |---label(L2)-----|
 bool Matcher::is_short_branch_offset(int rule, int br_size, int offset) {
   // The passed offset is relative to address of the branch.
-  return false;   // MIPS: the long forms are conditional branches already (+-128KB)
+  // MIPS: a conditional branch reaches +-128KB from its delay slot (port-ad.py).
+  return (-(128 * K) + 16 <= offset && offset < (128 * K) - 16);
 }
 
 // Vector width in bytes.
@@ -2017,7 +2018,7 @@ encode %{
     Label* L = $lbl$$label;
     switch ($cmp$$cmpcode) {
       case(BoolTest::ge):
-        __ j(*L);
+        __ j(*L, /* is_far */ true);
         break;
       case(BoolTest::lt):
         break;
@@ -7906,9 +7907,27 @@ instruct branch(label lbl)
   ins_cost(BRANCH_COST);
   format %{ "j  $lbl\t#@branch" %}
 
+  ins_encode %{
+    __ j(*($lbl$$label), /* is_far */ true);
+  %}
+
+  ins_pipe(pipe_branch);
+%}
+
+// Short direct branch (+-128KB), for shorten_branches.
+instruct branch_short(label lbl)
+%{
+  match(Goto);
+
+  effect(USE lbl);
+
+  ins_cost(BRANCH_COST);
+  format %{ "b  $lbl\t#@branch_short" %}
+
   ins_encode(riscv_enc_j(lbl));
 
   ins_pipe(pipe_branch);
+  ins_short_branch(1);
 %}
 
 // ============================================================================

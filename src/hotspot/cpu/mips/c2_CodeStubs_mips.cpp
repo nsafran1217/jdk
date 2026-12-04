@@ -57,7 +57,7 @@ int C2EntryBarrierStub::max_size() const {
 void C2EntryBarrierStub::emit(C2_MacroAssembler& masm) {
   __ bind(entry());
   __ far_call(RuntimeAddress(StubRoutines::method_entry_barrier()));
-  __ j(continuation());
+  __ j(continuation(), /* is_far */ true);
 
   // the guard word, 4-aligned so it is accessed atomically
   __ align(4);

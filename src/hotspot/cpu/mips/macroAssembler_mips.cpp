@@ -1095,10 +1095,10 @@ void MacroAssembler::safepoint_poll(Label& slow_path, bool at_return, bool acqui
     membar(MacroAssembler::LoadLoad | MacroAssembler::LoadStore);
   }
   if (at_return) {
-    bgtu(in_nmethod ? sp : fp, tmp_reg, slow_path);
+    bgtu(in_nmethod ? sp : fp, tmp_reg, slow_path, /* is_far */ true);   // C2: a stub at the end
   } else {
     test_bit(tmp_reg, tmp_reg, exact_log2(SafepointMechanism::poll_bit()));
-    bnez(tmp_reg, slow_path);
+    bnez(tmp_reg, slow_path, /* is_far */ true);
   }
 }
 
@@ -2012,6 +2012,10 @@ void MacroAssembler::emit_static_call_stub() {
 
 #define MIPS_FBRANCH(NAME, FMT, CMP_ORDERED, CMP_UNORD_NEG, SWAP_UNORD)                        \
   void MacroAssembler::NAME(FloatRegister a, FloatRegister b, Label& l, bool is_far, bool is_unordered) { \
+    if (is_far && use_far_branches()) {                                                        \
+      far_branch(l, [&](Label& t) { NAME(a, b, t, false, is_unordered); });                    \
+      return;                                                                                  \
+    }                                                                                          \
     if (is_unordered) {                                                                        \
       /* branch if the opposite (ordered) comparison fails: NaN or condition */                \
       c_##FMT(mips::CMP_UNORD_NEG, b, a);                                                      \
@@ -2028,15 +2032,19 @@ MIPS_FBRANCH(double_ble, d, fc_ole, fc_olt, true)
 #undef MIPS_FBRANCH
 
 void MacroAssembler::float_beq(FloatRegister a, FloatRegister b, Label& l, bool is_far, bool is_unordered) {
+  if (is_far && use_far_branches()) { far_branch(l, [&](Label& t) { float_beq(a, b, t, false, is_unordered); }); return; }
   c_s(mips::fc_eq, a, b); bc1t(l);
 }
 void MacroAssembler::float_bne(FloatRegister a, FloatRegister b, Label& l, bool is_far, bool is_unordered) {
+  if (is_far && use_far_branches()) { far_branch(l, [&](Label& t) { float_bne(a, b, t, false, is_unordered); }); return; }
   c_s(mips::fc_eq, a, b); bc1f(l);
 }
 void MacroAssembler::double_beq(FloatRegister a, FloatRegister b, Label& l, bool is_far, bool is_unordered) {
+  if (is_far && use_far_branches()) { far_branch(l, [&](Label& t) { double_beq(a, b, t, false, is_unordered); }); return; }
   c_d(mips::fc_eq, a, b); bc1t(l);
 }
 void MacroAssembler::double_bne(FloatRegister a, FloatRegister b, Label& l, bool is_far, bool is_unordered) {
+  if (is_far && use_far_branches()) { far_branch(l, [&](Label& t) { double_bne(a, b, t, false, is_unordered); }); return; }
   c_d(mips::fc_eq, a, b); bc1f(l);
 }
 

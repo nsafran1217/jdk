@@ -351,21 +351,30 @@ class MacroAssembler : public Assembler {
   void load_unsigned_short(Register rd, const Address& a) { lhu(rd, a); }
   void load_signed_short(Register rd, const Address& a)   { lh(rd, a); }
 
-  // riscv's far-branch flag: MIPS conditional branches reach +/-128K, ample for the code
-  // these are used in (checked by Assembler::branch_offset).
-  void beqz(Register r, Label& L, bool is_far) { beqz(r, L); }
-  void bnez(Register r, Label& L, bool is_far) { bnez(r, L); }
-  void beq(Register a, Register b, Label& L, bool is_far)  { beq(a, b, L); }
-  void bne(Register a, Register b, Label& L, bool is_far)  { bne(a, b, L); }
-  void blt(Register a, Register b, Label& L, bool is_far)  { blt(a, b, L); }
-  void bge(Register a, Register b, Label& L, bool is_far)  { bge(a, b, L); }
-  void bltu(Register a, Register b, Label& L, bool is_far) { bltu(a, b, L); }
-  void bgeu(Register a, Register b, Label& L, bool is_far) { bgeu(a, b, L); }
-  void bgt(Register a, Register b, Label& L, bool is_far)  { bgt(a, b, L); }
-  void ble(Register a, Register b, Label& L, bool is_far)  { ble(a, b, L); }
-  void bgtu(Register a, Register b, Label& L, bool is_far) { bgtu(a, b, L); }
-  void bleu(Register a, Register b, Label& L, bool is_far) { bleu(a, b, L); }
-  void j(Label& L, bool is_far) { b(L); }
+  // riscv's far-branch flag. MIPS conditional branches reach +-128KB: is_far branches are near
+  // ones unless this compile needs far branches (Assembler::use_far_branches). Then each is
+  // `near branch to Lfar; b skip; Lfar: la $at, L; jr $at; skip:` (far_branch): only $at is
+  // clobbered, and only on the taken path. The same size in every emission of one compile, as
+  // C2's node sizes need.
+  void far_jump(Label& L) { la(rscratch, L); jr(rscratch); }
+  template <typename NearBranch> void far_branch(Label& L, NearBranch near_branch) {
+    Label lfar, skip;
+    near_branch(lfar);
+    b(skip);
+    bind(lfar);
+    far_jump(L);
+    bind(skip);
+  }
+#define MIPS_FAR1(name) \
+  void name(Register r, Label& L, bool is_far) { \
+    if (is_far && use_far_branches()) far_branch(L, [&](Label& t) { name(r, t); }); else name(r, L); }
+#define MIPS_FAR2(name) \
+  void name(Register a, Register b, Label& L, bool is_far) { \
+    if (is_far && use_far_branches()) far_branch(L, [&](Label& t) { name(a, b, t); }); else name(a, b, L); }
+  MIPS_FAR1(beqz) MIPS_FAR1(bnez)
+  MIPS_FAR2(beq) MIPS_FAR2(bne) MIPS_FAR2(blt) MIPS_FAR2(bge) MIPS_FAR2(bltu) MIPS_FAR2(bgeu)
+  MIPS_FAR2(bgt) MIPS_FAR2(ble) MIPS_FAR2(bgtu) MIPS_FAR2(bleu)
+  void j(Label& L, bool is_far) { if (is_far && use_far_branches()) far_jump(L); else b(L); }
   using Assembler::beq; using Assembler::bne;
 
   // Immediate forms of the register ALU names
@@ -510,10 +519,13 @@ class MacroAssembler : public Assembler {
   void double_ble(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false);
   void double_bgt(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false) { double_blt(b, a, l, is_far, is_unordered); }
   void double_bge(FloatRegister a, FloatRegister b, Label& l, bool is_far = false, bool is_unordered = false) { double_ble(b, a, l, is_far, is_unordered); }
-  void bltz(Register r, Label& L, bool is_far) { Assembler::bltz(r, L); }
-  void bgez(Register r, Label& L, bool is_far) { Assembler::bgez(r, L); }
-  void blez(Register r, Label& L, bool is_far) { Assembler::blez(r, L); }
-  void bgtz(Register r, Label& L, bool is_far) { Assembler::bgtz(r, L); }
+#undef MIPS_FAR1
+#define MIPS_FAR1(name) \
+  void name(Register r, Label& L, bool is_far) { \
+    if (is_far && use_far_branches()) far_branch(L, [&](Label& t) { Assembler::name(r, t); }); else Assembler::name(r, L); }
+  MIPS_FAR1(bltz) MIPS_FAR1(bgez) MIPS_FAR1(blez) MIPS_FAR1(bgtz)
+#undef MIPS_FAR1
+#undef MIPS_FAR2
   using Assembler::bltz; using Assembler::bgez; using Assembler::blez; using Assembler::bgtz;
   // Atomics (ll/sc between full fences); prev, if valid, gets the old value.
   void atomic_xchg(Register prev, Register newv, Register addr);

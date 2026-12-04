@@ -195,10 +195,12 @@ class Assembler : public AbstractAssembler {
   void pd_patch_instruction(address branch, address target, const char* file = nullptr, int line = 0);
   static void patch_branch(address branch, address target);
   static address branch_target(address branch);
-  // A conditional branch can't reach its target (+-128KB; far branches are not done). In a
-  // compiler thread this abandons the compile (the method stays at a lower tier) and returns
-  // true; the branch is then left pointing anywhere, as the code is never installed.
+  // A branch can't reach its target (+-128KB). In a compiler thread this fails the compile
+  // and returns true (the branch is left pointing anywhere: the code is never installed); the
+  // method's next compile then uses far branches (use_far_branches(), assembler_mips.cpp).
   static bool abandon_compile_for_far_branch();
+  // This compile emits is_far branches as far branches (MacroAssembler::far_branch).
+  static bool use_far_branches();
 
   void nop() { emit(mips::Nop()); }
 

@@ -25,13 +25,56 @@
 #include "runtime/sharedRuntime.hpp"
 #include "ci/ciEnv.hpp"
 #include "compiler/compilerThread.hpp"
+#include "compiler/compileTask.hpp"
+#include "runtime/atomic.hpp"
+
+// Far branches on demand. A compile whose branch can't reach (+-128KB) fails; its method goes
+// into this set, and the next compile of it (when it is hot again) emits the MacroAssembler's
+// is_far branches as a near branch to a far jump (MacroAssembler::far_branch). Only methods
+// past 128KB of code pay for that, and C2 still shortens every branch that reaches. A failure
+// in a far-branch compile marks the method not compilable at that tier (as before).
+// Stale entries (a method unloaded, its Method* reused) only cost the new method far branches.
+static const int far_methods_max = 64;
+static Method* volatile far_methods[far_methods_max];
+static volatile int far_methods_count = 0;
+
+static Method* compiling_method() {
+  Thread* t = Thread::current_or_null();
+  if (t == nullptr || !t->is_Compiler_thread()) return nullptr;
+  ciEnv* env = CompilerThread::cast(t)->env();
+  if (env == nullptr || env->task() == nullptr) return nullptr;
+  return env->task()->method();
+}
+
+static bool is_far_method(Method* m) {
+  int n = Atomic::load_acquire(&far_methods_count);
+  for (int i = 0; i < n && i < far_methods_max; i++) {
+    if (Atomic::load(&far_methods[i]) == m) return true;
+  }
+  return false;
+}
+
+bool Assembler::use_far_branches() {
+  Method* m = compiling_method();
+  return m != nullptr && is_far_method(m);
+}
 
 bool Assembler::abandon_compile_for_far_branch() {
   Thread* t = Thread::current_or_null();
   if (t == nullptr || !t->is_Compiler_thread()) return false;
   ciEnv* env = CompilerThread::cast(t)->env();
   if (env == nullptr) return false;
-  env->record_method_not_compilable("MIPS branch out of range (no far branches yet)");
+  if (env->failing()) return true;               // reported once per compile
+  Method* m = compiling_method();
+  if (m != nullptr && !is_far_method(m)) {
+    int i = Atomic::fetch_then_add(&far_methods_count, 1);
+    if (i < far_methods_max) {
+      Atomic::store(&far_methods[i], m);
+      env->record_failure("MIPS branch out of range: retry with far branches");
+      return true;
+    }
+  }
+  env->record_method_not_compilable("MIPS branch out of range (even with far branches)");
   return true;
 }
 

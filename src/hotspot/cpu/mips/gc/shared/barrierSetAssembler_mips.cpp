@@ -276,7 +276,7 @@ void BarrierSetAssembler::nmethod_entry_barrier(MacroAssembler* masm, Label* slo
     __ bind(skip_barrier);
   } else {
     __ beq(t0, t1, *continuation);
-    __ b(*slow_path);
+    __ j(*slow_path, /* is_far */ true);   // the stub is at the end of the code
     __ bind(*continuation);
   }
 }
