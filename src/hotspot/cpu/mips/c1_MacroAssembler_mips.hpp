@@ -108,8 +108,16 @@ using MacroAssembler::null_check;
 
   void invalidate_registers(bool inv_r0, bool inv_r19, bool inv_r2, bool inv_r3, bool inv_r4, bool inv_r5) PRODUCT_RETURN;
 
-  // This platform only uses signal-based null checks. The Label is not needed.
-  void null_check(Register r, Label *Lnull = nullptr) { MacroAssembler::null_check(r); }
+  // C1's explicit null check (lir_null_check: before a statically bound call, ...). With its
+  // stub's label, a branch to it: on IRIX page 0 may be readable (rld maps it for OpenGL), so a
+  // load through null need not fault. The stub throws (or deoptimizes) with the op's debug info.
+  void null_check(Register r, Label *Lnull = nullptr) {
+    if (Lnull != nullptr) {
+      beqz(r, *Lnull, /* is_far */ true);
+    } else {
+      MacroAssembler::null_check(r);
+    }
+  }
 
   void load_parameter(int offset_in_words, Register reg);
 

@@ -47,6 +47,13 @@
 #include "runtime/sharedRuntime.hpp"
 #include "utilities/powerOfTwo.hpp"
 
+void InterpreterMacroAssembler::null_check(Register reg, int offset) {
+  Label ok;
+  bnez(reg, ok);
+  far_jump(Interpreter::throw_NullPointerException_entry());
+  bind(ok);
+}
+
 void InterpreterMacroAssembler::narrow(Register result) {
   // Get method->_constMethod->_result_type
   ld(t0, Address(fp, frame::interpreter_frame_method_offset * wordSize));

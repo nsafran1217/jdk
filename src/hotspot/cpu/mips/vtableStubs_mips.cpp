@@ -78,7 +78,10 @@ VtableStub* VtableStubs::create_vtable_stub(int vtable_index) {
   // get receiver (need to skip return address on top of stack)
   assert(VtableStub::receiver_location() == j_rarg0->as_VMReg(), "receiver expected in j_rarg0");
 
-  // get receiver klass
+  // get receiver klass. Explicit null check first: page 0 may be readable (rld maps it for
+  // OpenGL), and a klass of 0 would send the dispatch through page 0's contents.
+  Label L_npe;
+  __ beqz(j_rarg0, L_npe);
   address npe_addr = __ pc();
   __ load_klass(t2, j_rarg0);
 
@@ -132,6 +135,10 @@ VtableStub* VtableStubs::create_vtable_stub(int vtable_index) {
   address ame_addr = __ pc();
   __ ld(t1, Address(xmethod, Method::from_compiled_offset()));
   __ jr(t1);
+
+  // null receiver: throw as the implicit check would (ra is still the caller's return pc)
+  __ bind(L_npe);
+  __ far_jump(SharedRuntime::throw_NullPointerException_at_call_entry());
 
   masm->flush();
   bookkeeping(masm, tty, s, npe_addr, ame_addr, true, vtable_index, slop_bytes, 0);
@@ -196,7 +203,9 @@ VtableStub* VtableStubs::create_itable_stub(int itable_index) {
 
   start_pc = __ pc();
 
-  // get receiver klass (also an implicit null-check)
+  // get receiver klass. Explicit null check first (page 0 may be readable: see the vtable stub)
+  Label L_npe;
+  __ beqz(j_rarg0, L_npe);
   address npe_addr = __ pc();
   __ load_klass(recv_klass_reg, j_rarg0);
 
@@ -237,6 +246,10 @@ VtableStub* VtableStubs::create_itable_stub(int itable_index) {
   // dirty work.
   assert(SharedRuntime::get_handle_wrong_method_stub() != nullptr, "check initialization order");
   __ far_jump(RuntimeAddress(SharedRuntime::get_handle_wrong_method_stub()));
+
+  // null receiver: throw as the implicit check would (ra is still the caller's return pc)
+  __ bind(L_npe);
+  __ far_jump(SharedRuntime::throw_NullPointerException_at_call_entry());
 
   masm->flush();
   bookkeeping(masm, tty, s, npe_addr, ame_addr, false, itable_index, slop_bytes, 0);

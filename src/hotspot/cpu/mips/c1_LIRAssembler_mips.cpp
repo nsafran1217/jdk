@@ -1498,19 +1498,23 @@ void LIR_Assembler::emit_lock(LIR_OpLock* op) {
   Register hdr = op->hdr_opr()->as_register();
   Register lock = op->lock_opr()->as_register();
   Register temp = op->scratch_opr()->as_register();
+  // Explicit null checks (a branch to the NPE stub): on IRIX page 0 may be readable (rld maps
+  // it for OpenGL), so the mark word load of a null object need not fault, and a null object
+  // reached the monitorenter runtime (NullAfterGL, 2026-12-04).
   if (LockingMode == LM_MONITOR) {
     if (op->info() != nullptr) {
-      add_debug_info_for_null_check_here(op->info());
-      __ null_check(obj, -1);
+      ImplicitNullCheckStub* npe = add_debug_info_for_null_check_here(op->info());
+      __ beqz(obj, *npe->entry(), /* is_far */ true);
     }
     __ j(*op->stub()->entry());
   } else if (op->code() == lir_lock) {
     assert(BasicLock::displaced_header_offset_in_bytes() == 0, "lock_reg must point to the displaced header");
     // add debug info for NullPointerException only if one is possible
-    int null_check_offset = __ lock_object(hdr, obj, lock, temp, *op->stub()->entry());
     if (op->info() != nullptr) {
-      add_debug_info_for_null_check(null_check_offset, op->info());
+      ImplicitNullCheckStub* npe = add_debug_info_for_null_check_here(op->info());
+      __ beqz(obj, *npe->entry(), /* is_far */ true);
     }
+    __ lock_object(hdr, obj, lock, temp, *op->stub()->entry());
   } else if (op->code() == lir_unlock) {
     assert(BasicLock::displaced_header_offset_in_bytes() == 0, "lock_reg must point to the displaced header");
     __ unlock_object(hdr, obj, lock, temp, *op->stub()->entry());

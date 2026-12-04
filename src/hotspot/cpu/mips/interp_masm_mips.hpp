@@ -218,10 +218,11 @@ class InterpreterMacroAssembler: public MacroAssembler {
                          bool install_monitor_exception = true,
                          bool notify_jvmdi = true);
 
-  // FIXME: Give us a valid frame at a null check.
-  virtual void null_check(Register reg, int offset = -1) {
-        MacroAssembler::null_check(reg, offset);
-  }
+  // Explicit: on IRIX rld maps page 0 for OpenGL's per-thread data (tools/gate/FINDINGS.md
+  // "Page 0 and the GL libraries"), so a load or store through null need not fault. On null,
+  // branch to the interpreter's NullPointerException entry (as idiv does for /0); otherwise
+  // nothing is clobbered.
+  void null_check(Register reg, int offset = -1);
 
   // Object locking
   void lock_object  (Register lock_reg);

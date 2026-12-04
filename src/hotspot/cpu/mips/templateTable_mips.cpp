@@ -697,6 +697,7 @@ void TemplateTable::index_check(Register array, Register index) {
   // sign extend index for use by indexed load
   // check index
   const Register length = t0;
+  __ null_check(array);   // page 0 may be readable: a null array would read length 0 (AIOOBE)
   __ lwu(length, Address(array, arrayOopDesc::length_offset_in_bytes()));
   if (index != a1) {
     assert(a1 != array, "different registers");
@@ -3258,7 +3259,8 @@ void TemplateTable::invokevirtual_helper(Register index,
 
   __ bind(notFinal);
 
-  // get receiver klass
+  // get receiver klass (an explicit null check: page 0 may be readable, see null_check)
+  __ null_check(recv);
   __ load_klass(Rtos, recv);
 
   // profile this call
@@ -3348,6 +3350,9 @@ void TemplateTable::invokeinterface(int byte_no) {
 
   invokevirtual_helper(xmethod, a2, a3);
   __ bind(notObjectMethod);
+
+  // the receiver: an explicit null check (page 0 may be readable, see null_check)
+  __ null_check(a2);
 
   Label no_such_interface;
 
@@ -3627,6 +3632,7 @@ void TemplateTable::anewarray() {
 
 void TemplateTable::arraylength() {
   transition(atos, itos);
+  __ null_check(Rtos);
   __ lwu(Rtos, Address(Rtos, arrayOopDesc::length_offset_in_bytes()));
 }
 
