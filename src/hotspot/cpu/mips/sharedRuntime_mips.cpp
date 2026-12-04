@@ -2477,19 +2477,16 @@ SafepointBlob* SharedRuntime::generate_handler_blob(SharedStubId id, address cal
     __ bne(r18, t0, no_adjust);
 
 #ifdef ASSERT
-    // Verify the correct encoding of the poll we're about to skip.
-    // See NativeInstruction::is_lwu_to_zr()
+    // Verify the correct encoding of the poll we're about to skip: lwu $zero, off(base)
+    // (MacroAssembler::read_polling_page, NativeInstruction::is_safepoint_poll). riscv's
+    // check of its own encoding was carried over at first and always failed.
     __ lwu(t0, Address(r18));
-    __ andi(t1, t0, 0b1111111);
-    __ mv(t2, 0b0000011);
-    __ bne(t1, t2, bail); // 0-6:0b0000011
-    __ srli(t1, t0, 7);
+    __ srli(t1, t0, 26);
+    __ mv(t2, mips::op_lwu);
+    __ bne(t1, t2, bail);  // opcode 31-26: lwu
+    __ srli(t1, t0, 16);
     __ andi(t1, t1, 0b11111);
-    __ bnez(t1, bail);    // 7-11:0b00000
-    __ srli(t1, t0, 12);
-    __ andi(t1, t1, 0b111);
-    __ mv(t2, 0b110);
-    __ bne(t1, t2, bail); // 12-14:0b110
+    __ bnez(t1, bail);     // rt 20-16: $zero
 #endif
 
     // Adjust return pc forward to step over the safepoint poll instruction

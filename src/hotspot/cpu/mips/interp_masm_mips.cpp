@@ -132,7 +132,7 @@ void InterpreterMacroAssembler::load_earlyret_value(TosState state) {
     case ctos:  // fall through
     case stos:  // fall through
     case itos:
-      lwu(Rtos, val_addr);
+      lw(Rtos, val_addr);   // an int in a register is sign-extended (riscv: lwu)
       break;
     case ftos:
       flw(Ftos, val_addr);
