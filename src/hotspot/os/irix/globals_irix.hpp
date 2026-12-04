@@ -35,6 +35,16 @@
                          range,                                         \
                          constraint)                                    \
                                                                         \
+  product(bool, DumpPerfMapAtExit, false, DIAGNOSTIC,                   \
+          "Write a map of the code cache to /tmp/perf-<pid>.map at exit " \
+          "(start, size, name, compile level; for tools/jitprof.py)")   \
+                                                                        \
+  product(ccstr, PCSampleFile, nullptr, DIAGNOSTIC,                     \
+          "IRIX: sample the program counter with sprofil(2) over the "  \
+          "code cache and libjvm, and write the histogram to this file "\
+          "at exit (%p: the pid). Implies DumpPerfMapAtExit, which "    \
+          "names the compiled code: tools/jitprof.py")                  \
+                                                                        \
   AARCH64_ONLY(develop(bool, AssertWXAtThreadSync, true,                \
           "Conservatively check W^X thread state at possible safepoint" \
           "or handshake"))

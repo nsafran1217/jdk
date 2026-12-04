@@ -60,6 +60,7 @@
 #include "runtime/sharedRuntime.hpp"
 #include "runtime/stubRoutines.hpp"
 #include "runtime/threads.hpp"
+#include "code/codeCache.hpp"
 #include "runtime/timer.hpp"
 #include "services/attachListener.hpp"
 #include "services/runtimeService.hpp"
@@ -389,9 +390,157 @@ static void *thread_native_entry(Thread *thread) {
   return 0;
 }
 
+
+////////////////////////////////////////////////////////////////////////////////
+// PC sampling (-XX:+UnlockDiagnosticVMOptions -XX:PCSampleFile=FILE)
+//
+// SpeedShop's pcsamp only sees the DSOs, not JIT-compiled code. sprofil(2) (which it uses)
+// takes any address ranges: the kernel adds a clock tick to the bucket of whichever thread's
+// pc it interrupts. Here: the code cache (a bucket per 16 bytes), libjvm's text (per 8 bytes)
+// and an overflow bucket for everything else in user mode (other DSOs). Started when the VM
+// thread is created (the code cache exists by then), written at exit (atexit) as text; the
+// code cache map from DumpPerfMapAtExit (/tmp/perf-<pid>.map) names the compiled code.
+// tools/jitprof.py reads both.
+
+// From <sys/profil.h>, which can't be included here: its profil() conflicts with <unistd.h>'s.
+struct prof {
+  void*          pr_base;     // buffer base
+  unsigned       pr_size;     // buffer size (bytes)
+  __psunsigned_t pr_off;      // pc offset
+  unsigned       pr_scale;    // pc scaling: bucket byte offset = ((pc - pr_off) * pr_scale) >> 16
+};
+#define PROF_UINT 0x0002      // 32-bit buckets
+#define PROF_FAST 0x0004      // PROF_FAST_CNT (10) samples per clock tick
+extern "C" int sprofil(struct prof*, int, struct timeval*, unsigned int);
+
+namespace {
+struct PCSampleRegion {
+  const char* name;
+  address base;
+  size_t size;
+  int bucket_bytes;
+  uint32_t* counts;
+  uint64_t elf_vaddr;    // the ELF address of base (libjvm), for symbols
+  char path[JVM_MAXPATHLEN];
+};
+}
+
+static PCSampleRegion pcs_regions[2];
+static int pcs_nregions = 0;
+static uint32_t pcs_overflow[1];
+static struct timeval pcs_tick;
+static char pcs_file[JVM_MAXPATHLEN];
+static bool pcs_started = false;
+
+static uint32_t* pcs_buffer(size_t bytes) {
+  int fd = ::open("/dev/zero", O_RDWR);
+  if (fd < 0) return nullptr;
+  void* p = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+  ::close(fd);
+  return p == MAP_FAILED ? nullptr : (uint32_t*)p;
+}
+
+static void pcs_add_region(const char* name, address base, size_t size, int bucket_bytes,
+                           uint64_t elf_vaddr, const char* path) {
+  PCSampleRegion* r = &pcs_regions[pcs_nregions];
+  r->counts = pcs_buffer(size / bucket_bytes * sizeof(uint32_t));
+  if (r->counts == nullptr) {
+    log_warning(os)("PCSampleFile: no memory for the %s buckets", name);
+    return;
+  }
+  r->name = name;
+  r->base = base;
+  r->size = size;
+  r->bucket_bytes = bucket_bytes;
+  r->elf_vaddr = elf_vaddr;
+  jio_snprintf(r->path, sizeof(r->path), "%s", path);
+  pcs_nregions++;
+}
+
+static void pcs_dump() {
+  struct prof off;
+  off.pr_base = nullptr; off.pr_size = 0; off.pr_off = 0; off.pr_scale = 0;
+  sprofil(&off, 1, nullptr, 0);                  // stop
+  FILE* f = ::fopen(pcs_file, "w");
+  if (f == nullptr) return;
+  ::fprintf(f, "# PCSampleFile (os_irix.cpp): tools/jitprof.py\n");
+  ::fprintf(f, "pid %d\n", (int)::getpid());
+  ::fprintf(f, "tick_us %ld\n", (long)pcs_tick.tv_usec);
+  ::fprintf(f, "overflow %u\n", pcs_overflow[0]);
+  for (int i = 0; i < pcs_nregions; i++) {
+    PCSampleRegion* r = &pcs_regions[i];
+    ::fprintf(f, "region %d %s 0x%lx 0x%lx %d 0x%lx %s\n", i, r->name, (unsigned long)r->base,
+              (unsigned long)r->size, r->bucket_bytes, (unsigned long)r->elf_vaddr, r->path);
+  }
+  for (int i = 0; i < pcs_nregions; i++) {
+    PCSampleRegion* r = &pcs_regions[i];
+    size_t n = r->size / r->bucket_bytes;
+    for (size_t k = 0; k < n; k++) {
+      if (r->counts[k] != 0) {
+        ::fprintf(f, "%d 0x%lx %u\n", i, (unsigned long)(r->base + k * r->bucket_bytes), r->counts[k]);
+      }
+    }
+  }
+  ::fclose(f);
+}
+
+static void pcs_start() {
+  if (PCSampleFile == nullptr || pcs_started) return;
+  pcs_started = true;
+  if (!Arguments::copy_expand_pid(PCSampleFile, strlen(PCSampleFile), pcs_file, sizeof(pcs_file))) {
+    return;
+  }
+  // The code cache: reserved, not all used; untouched buckets cost no memory.
+  pcs_add_region("codecache", CodeCache::low_bound(),
+                 pointer_delta(CodeCache::high_bound(), CodeCache::low_bound(), 1), 16, 0, "-");
+  // libjvm's executable segment, from its program headers (mapped with the first segment).
+  Dl_info dli;
+  if (dladdr(CAST_FROM_FN_PTR(void*, pcs_start), &dli) != 0 && dli.dli_fbase != nullptr) {
+    const Elf64_Ehdr* eh = (const Elf64_Ehdr*)dli.dli_fbase;
+    if (memcmp(eh->e_ident, ELFMAG, SELFMAG) == 0 && eh->e_ident[EI_CLASS] == ELFCLASS64) {
+      const Elf64_Phdr* ph = (const Elf64_Phdr*)((const char*)eh + eh->e_phoff);
+      uint64_t first = UINT64_MAX;
+      for (int i = 0; i < eh->e_phnum; i++) {
+        if (ph[i].p_type == PT_LOAD && ph[i].p_vaddr < first) first = ph[i].p_vaddr;
+      }
+      for (int i = 0; i < eh->e_phnum; i++) {
+        if (ph[i].p_type == PT_LOAD && (ph[i].p_flags & PF_X)) {
+          address text = (address)dli.dli_fbase + (ph[i].p_vaddr - first);
+          pcs_add_region("libjvm", text, ph[i].p_memsz, 8, ph[i].p_vaddr, dli.dli_fname);
+          break;
+        }
+      }
+    }
+  }
+  struct prof pr[3];
+  int n = 0;
+  for (int i = 0; i < pcs_nregions; i++, n++) {
+    PCSampleRegion* r = &pcs_regions[i];
+    pr[n].pr_base = r->counts;
+    pr[n].pr_size = (unsigned)(r->size / r->bucket_bytes * sizeof(uint32_t));
+    pr[n].pr_off = (__psunsigned_t)r->base;
+    pr[n].pr_scale = (unsigned)(0x10000 * sizeof(uint32_t) / r->bucket_bytes);
+  }
+  pr[n].pr_base = pcs_overflow; pr[n].pr_size = sizeof(pcs_overflow);
+  pr[n].pr_off = 0; pr[n].pr_scale = 0x0002;     // the overflow bucket: last
+  n++;
+  if (sprofil(pr, n, &pcs_tick, PROF_UINT | PROF_FAST) != 0 &&
+      sprofil(pr, n, &pcs_tick, PROF_UINT) != 0) {
+    log_warning(os)("PCSampleFile: sprofil failed (%s)", os::strerror(errno));
+    return;
+  }
+  ::atexit(pcs_dump);
+  log_info(os)("PCSampleFile %s: %d regions, a sample every %ld us", pcs_file, pcs_nregions,
+               (long)pcs_tick.tv_usec);
+}
+
 bool os::create_thread(Thread* thread, ThreadType thr_type,
                        size_t req_stack_size) {
   assert(thread->osthread() == nullptr, "caller responsible");
+
+  if (thr_type == os::vm_thread) {
+    pcs_start();                                 // -XX:PCSampleFile (the code cache exists now)
+  }
 
   // Allocate the OSThread object
   OSThread* osthread = new (std::nothrow) OSThread();
@@ -1322,6 +1471,14 @@ jint os::init_2(void) {
   // Check and sets minimum stack sizes against command line options
   if (set_minimum_stack_sizes() == JNI_ERR) {
     return JNI_ERR;
+  }
+
+  if (PCSampleFile != nullptr && FLAG_IS_DEFAULT(DumpPerfMapAtExit)) {
+    FLAG_SET_DEFAULT(DumpPerfMapAtExit, true);   // names the sampled code
+  }
+  if (DumpPerfMapAtExit && FLAG_IS_DEFAULT(UseCodeCacheFlushing)) {
+    // Keep every nmethod, so the map written at exit covers all of them (as on Linux).
+    FLAG_SET_DEFAULT(UseCodeCacheFlushing, false);
   }
 
   // Not supported.

@@ -81,7 +81,7 @@ class NativePostCallNop;
 class DeoptimizationScope;
 class ReservedSpace;
 
-#ifdef LINUX
+#if defined(LINUX) || defined(IRIX)
 #define DEFAULT_PERFMAP_FILENAME "/tmp/perf-%p.map"
 #endif
 
@@ -228,6 +228,9 @@ class CodeCache : AllStatic {
   static void print_summary(outputStream* st, bool detailed = true); // Prints a summary of the code cache usage
   static void log_state(outputStream* st);
   LINUX_ONLY(static void write_perf_map(const char* filename, outputStream* st);) // Prints warnings and error messages to outputStream
+#ifdef IRIX
+  static void write_perf_map(const char* filename, outputStream* st);  // for tools/jitprof.py
+#endif
   static const char* get_code_heap_name(CodeBlobType code_blob_type)  { return (heap_available(code_blob_type) ? get_code_heap(code_blob_type)->name() : "Unused"); }
   static void report_codemem_full(CodeBlobType code_blob_type, bool print);
 

@@ -1829,7 +1829,7 @@ void CodeCache::log_state(outputStream* st) {
             unallocated_capacity());
 }
 
-#ifdef LINUX
+#if defined(LINUX) || defined(IRIX)
 void CodeCache::write_perf_map(const char* filename, outputStream* st) {
   MutexLocker mu(CodeCache_lock, Mutex::_no_safepoint_check_flag);
   char fname[JVM_MAXPATHLEN];
@@ -1855,21 +1855,29 @@ void CodeCache::write_perf_map(const char* filename, outputStream* st) {
     ResourceMark rm;
     const char* method_name = nullptr;
     const char* jvmci_name = nullptr;
+    int level = -1;
     if (cb->is_nmethod()) {
       nmethod* nm = cb->as_nmethod();
       method_name = nm->method()->external_name();
+      level = nm->comp_level();
 #if INCLUDE_JVMCI
       jvmci_name = nm->jvmci_name();
 #endif
     } else {
       method_name = cb->name();
     }
+#ifdef IRIX
+    // and the compile level (1-3 C1, 4 C2), for tools/jitprof.py
+    fs.print_cr(INTPTR_FORMAT " " INTPTR_FORMAT " %s level=%d",
+                (intptr_t)cb->code_begin(), (intptr_t)cb->code_size(), method_name, level);
+#else
     fs.print_cr(INTPTR_FORMAT " " INTPTR_FORMAT " %s%s%s",
                 (intptr_t)cb->code_begin(), (intptr_t)cb->code_size(),
                 method_name, jvmci_name ? " jvmci_name=" : "", jvmci_name ? jvmci_name : "");
+#endif
   }
 }
-#endif // LINUX
+#endif // LINUX || IRIX
 
 //---<  BEGIN  >--- CodeHeap State Analytics.
 

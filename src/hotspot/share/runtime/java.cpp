@@ -490,6 +490,11 @@ void before_exit(JavaThread* thread, bool halt) {
     BytecodeHistogram::print();
   }
 
+#ifdef IRIX
+  if (DumpPerfMapAtExit) {
+    CodeCache::write_perf_map(nullptr, tty);
+  }
+#endif
 #ifdef LINUX
   if (DumpPerfMapAtExit) {
     CodeCache::write_perf_map(nullptr, tty);
