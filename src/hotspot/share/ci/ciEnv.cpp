@@ -166,6 +166,7 @@ ciEnv::ciEnv(CompileTask* task)
   _the_null_string = nullptr;
   _the_min_jint_string = nullptr;
 
+  _implicit_null_checks = ImplicitNullChecks;
   _jvmti_redefinition_count = 0;
   _jvmti_can_hotswap_or_post_breakpoint = false;
   _jvmti_can_access_local_variables = false;
@@ -286,6 +287,7 @@ ciEnv::ciEnv(Arena* arena) : _ciEnv_arena(mtCompiler, Arena::Tag::tag_cienv) {
   _the_null_string = nullptr;
   _the_min_jint_string = nullptr;
 
+  _implicit_null_checks = ImplicitNullChecks;
   _jvmti_redefinition_count = 0;
   _jvmti_can_hotswap_or_post_breakpoint = false;
   _jvmti_can_access_local_variables = false;
@@ -1015,6 +1017,11 @@ void ciEnv::register_method(ciMethod* target,
     // Change in Jvmti state may invalidate compilation.
     if (!failing() && jvmti_state_changed()) {
       record_failure("Jvmti state change invalidated dependencies");
+    }
+
+    // ImplicitNullChecks turned off during the compile (IRIX: a library mapped page 0).
+    if (!failing() && _implicit_null_checks && !ImplicitNullChecks) {
+      record_failure("ImplicitNullChecks turned off during the compile");
     }
 
     // Change in DTrace flags may invalidate compilation.

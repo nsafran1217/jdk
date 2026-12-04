@@ -70,6 +70,10 @@ private:
   char* _name_buffer;
   int   _name_buffer_len;
 
+  // ImplicitNullChecks when the compile started: IRIX turns it off at run time when a library
+  // maps page 0 (os_irix.cpp), and code compiled with it on must not be installed after that.
+  bool  _implicit_null_checks;
+
   // Cache Jvmti state
   uint64_t _jvmti_redefinition_count;
   bool  _jvmti_can_hotswap_or_post_breakpoint;

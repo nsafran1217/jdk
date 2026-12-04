@@ -56,6 +56,9 @@
 #include "runtime/osInfo.hpp"
 #include "runtime/osThread.hpp"
 #include "runtime/perfMemory.hpp"
+#include "runtime/safefetch.hpp"
+#include "runtime/deoptimization.hpp"
+#include "code/nmethod.hpp"
 #include "runtime/semaphore.hpp"
 #include "runtime/sharedRuntime.hpp"
 #include "runtime/stubRoutines.hpp"
@@ -961,6 +964,57 @@ void *os::Irix::dlopen_helper(const char *filename, int mode, char *ebuf, int eb
   return result;
 }
 
+// rld maps a page at address 0 when it loads the OpenGL libraries ("mmap(0, 4096,
+// PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_LOCAL, /dev/zero)" then
+// syssgi(SGI_TOSSTSAVE)): libGL and libGLcore keep per-thread state there and address it from
+// $zero (ld $6, 0x1028($zero): 0x1020-0x17a8, over 7000 places), so the page has to stay.
+// With it, loads and stores through null don't fault in the thread that loaded GL
+// (tools/gate/FINDINGS.md "Page 0 and the GL libraries"). C2's implicit null checks turn
+// ordinary "if (x == null)" tests into faults; one read a klass of 0 from page 0, took a
+// class_check trap, and the interpreter then stored through null (Minecraft, 2026-12-04). So
+// when page 0 appears: turn ImplicitNullChecks off (C2 then tests explicitly; ciEnv refuses
+// to install a compile that started with it on) and deoptimize the C2 code compiled so far.
+// The interpreter's and C1's null checks still rely on the fault, but they only fire for real
+// NullPointerExceptions: in a thread with page 0 those read 0 / store into it instead.
+static bool irix_signals_installed = false;      // SafeFetch needs the VM's SIGSEGV handler
+
+static void irix_check_page_zero(const char* after) {
+  if (!irix_signals_installed || !ImplicitNullChecks) {
+    return;
+  }
+  const intptr_t a = (intptr_t)0x5aa5c33c0ff0f00fULL;
+  if (SafeFetchN((intptr_t*)nullptr, a) == a && SafeFetchN((intptr_t*)nullptr, ~a) == ~a) {
+    return;                                                   // not readable: nothing to do
+  }
+  Thread* t = Thread::current_or_null();
+  if (t != nullptr && t->is_Java_thread() &&
+      JavaThread::cast(t)->thread_state() == _thread_in_native) {
+    JavaThread* jt = JavaThread::cast(t);
+    ThreadInVMfromNative tiv(jt);
+    DeoptimizationScope deopt_scope;
+    int marked = 0;
+    {
+      MutexLocker ml(Compile_lock);         // ciEnv::register_method checks the flag under it
+      FLAG_SET_ERGO(ImplicitNullChecks, false);
+      MutexLocker mu(CodeCache_lock, Mutex::_no_safepoint_check_flag);
+      NMethodIterator iter(NMethodIterator::not_unloading);
+      while (iter.next()) {
+        nmethod* nm = iter.method();
+        if (nm->is_compiled_by_c2()) {
+          deopt_scope.mark(nm);
+          marked++;
+        }
+      }
+    }
+    deopt_scope.deoptimize_marked();
+    log_info(os)("page 0 is mapped (rld, loading %s: OpenGL's per-thread data): "
+                 "ImplicitNullChecks off, %d C2 methods deoptimized", after, marked);
+  } else {
+    FLAG_SET_ERGO(ImplicitNullChecks, false);
+    log_info(os)("page 0 is mapped (rld, loading %s): ImplicitNullChecks off", after);
+  }
+}
+
 void * os::dll_load(const char *filename, char *ebuf, int ebuflen) {
   if (is_vm_statically_linked()) {
     return os::get_default_process_handle();
@@ -972,6 +1026,7 @@ void * os::dll_load(const char *filename, char *ebuf, int ebuflen) {
   // and rld satisfies a DT_NEEDED with an object that is already loaded.
   void* result = os::Irix::dlopen_helper(filename, RTLD_LAZY | RTLD_GLOBAL, ebuf, ebuflen);
   if (result != nullptr) {
+    irix_check_page_zero(filename);
     if (pcs_armed) pcs_arm();                    // -XX:PCSampleFile: sample the new objects too
     return result;
   }
@@ -1569,6 +1624,8 @@ jint os::init_2(void) {
   if (PosixSignals::init() == JNI_ERR) {
     return JNI_ERR;
   }
+  irix_signals_installed = true;
+  irix_check_page_zero("the launcher's libraries");
 
   // Check and sets minimum stack sizes against command line options
   if (set_minimum_stack_sizes() == JNI_ERR) {
