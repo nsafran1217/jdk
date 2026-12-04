@@ -805,8 +805,10 @@ OopMapSet* Runtime1::generate_code_for(C1StubId id, StubAssembler* sasm) {
 
         // load the klass and check the has finalizer flag
         Label register_finalizer;
+        // The receiver is the first C argument (riscv's x10 is c_rarg0 there; here
+        // it is a0, not v0).
         Register t = a5;
-        __ load_klass(t, v0);
+        __ load_klass(t, c_rarg0);
         __ lbu(t, Address(t, Klass::misc_flags_offset()));
         __ test_bit(t0, t, exact_log2(KlassFlags::_misc_has_finalizer));
         __ bnez(t0, register_finalizer);
@@ -816,7 +818,7 @@ OopMapSet* Runtime1::generate_code_for(C1StubId id, StubAssembler* sasm) {
         __ enter();
         OopMap* oop_map = save_live_registers(sasm);
         assert_cond(oop_map != nullptr);
-        int call_offset = __ call_RT(noreg, noreg, CAST_FROM_FN_PTR(address, SharedRuntime::register_finalizer), v0);
+        int call_offset = __ call_RT(noreg, noreg, CAST_FROM_FN_PTR(address, SharedRuntime::register_finalizer), c_rarg0);
         oop_maps = new OopMapSet();
         assert_cond(oop_maps != nullptr);
         oop_maps->add_gc_map(call_offset, oop_map);
