@@ -396,9 +396,11 @@ static void *thread_native_entry(Thread *thread) {
 //
 // SpeedShop's pcsamp only sees the DSOs, not JIT-compiled code. sprofil(2) (which it uses)
 // takes any address ranges: the kernel adds a clock tick to the bucket of whichever thread's
-// pc it interrupts. Here: the code cache (a bucket per 16 bytes), libjvm's text (per 8 bytes)
-// and an overflow bucket for everything else in user mode (other DSOs). Started when the VM
-// thread is created (the code cache exists by then), written at exit (atexit) as text; the
+// pc it interrupts. Here: the code cache (a bucket per 16 bytes), libjvm's text (per 8 bytes),
+// every other loaded object's text (per 16 bytes; rescanned after each os::dll_load, so a
+// library LWJGL dlopens itself shows up at the next JDK library load) and an overflow bucket for
+// the rest. Started when the VM thread is created (the code cache exists by then) or
+// PCSampleDelay seconds later, written at exit (atexit) as text; the
 // code cache map from DumpPerfMapAtExit (/tmp/perf-<pid>.map) names the compiled code.
 // tools/jitprof.py reads both.
 
@@ -415,22 +417,26 @@ extern "C" int sprofil(struct prof*, int, struct timeval*, unsigned int);
 
 namespace {
 struct PCSampleRegion {
-  const char* name;
+  const char* name;      // "codecache", "libjvm" or "dso"
   address base;
   size_t size;
   int bucket_bytes;
   uint32_t* counts;
-  uint64_t elf_vaddr;    // the ELF address of base (libjvm), for symbols
+  uint64_t elf_vaddr;    // the ELF address of base (DSOs), for symbols
   char path[JVM_MAXPATHLEN];
 };
 }
 
-static PCSampleRegion pcs_regions[2];
+static const int PCS_MAX_REGIONS = 48;
+static PCSampleRegion pcs_regions[PCS_MAX_REGIONS];
 static int pcs_nregions = 0;
 static uint32_t pcs_overflow[1];
 static struct timeval pcs_tick;
 static char pcs_file[JVM_MAXPATHLEN];
-static bool pcs_started = false;
+static bool pcs_started = false;     // the flag was seen (buffers, atexit)
+static bool pcs_armed = false;       // sprofil is counting
+static double pcs_armed_at = 0;      // os::elapsedTime() when counting began
+static pthread_mutex_t pcs_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static uint32_t* pcs_buffer(size_t bytes) {
   int fd = ::open("/dev/zero", O_RDWR);
@@ -440,12 +446,20 @@ static uint32_t* pcs_buffer(size_t bytes) {
   return p == MAP_FAILED ? nullptr : (uint32_t*)p;
 }
 
+static bool pcs_have_region(address base) {
+  for (int i = 0; i < pcs_nregions; i++) {
+    if (pcs_regions[i].base == base) return true;
+  }
+  return false;
+}
+
 static void pcs_add_region(const char* name, address base, size_t size, int bucket_bytes,
                            uint64_t elf_vaddr, const char* path) {
+  if (pcs_nregions == PCS_MAX_REGIONS || pcs_have_region(base)) return;
   PCSampleRegion* r = &pcs_regions[pcs_nregions];
   r->counts = pcs_buffer(size / bucket_bytes * sizeof(uint32_t));
   if (r->counts == nullptr) {
-    log_warning(os)("PCSampleFile: no memory for the %s buckets", name);
+    log_warning(os)("PCSampleFile: no memory for the buckets of %s", path);
     return;
   }
   r->name = name;
@@ -457,6 +471,54 @@ static void pcs_add_region(const char* name, address base, size_t size, int buck
   pcs_nregions++;
 }
 
+// The executable segment of the object that contains addr, from its program headers.
+static void pcs_add_object_of(address addr) {
+  Dl_info dli;
+  if (dladdr(addr, &dli) == 0 || dli.dli_fbase == nullptr) return;
+  const Elf64_Ehdr* eh = (const Elf64_Ehdr*)dli.dli_fbase;
+  if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 || eh->e_ident[EI_CLASS] != ELFCLASS64) return;
+  const Elf64_Phdr* ph = (const Elf64_Phdr*)((const char*)eh + eh->e_phoff);
+  uint64_t first = UINT64_MAX;
+  for (int i = 0; i < eh->e_phnum; i++) {
+    if (ph[i].p_type == PT_LOAD && ph[i].p_vaddr < first) first = ph[i].p_vaddr;
+  }
+  for (int i = 0; i < eh->e_phnum; i++) {
+    if (ph[i].p_type == PT_LOAD && (ph[i].p_flags & PF_X)) {
+      address text = (address)dli.dli_fbase + (ph[i].p_vaddr - first);
+      bool jvm = strstr(dli.dli_fname, "libjvm") != nullptr;
+      pcs_add_region(jvm ? "libjvm" : "dso", text, ph[i].p_memsz, jvm ? 8 : 16, ph[i].p_vaddr,
+                     dli.dli_fname);
+      return;
+    }
+  }
+}
+
+// Every executable mapping of the process (/proc PIOCMAP) that belongs to a loaded object.
+static void pcs_scan_objects() {
+  char path[32];
+  jio_snprintf(path, sizeof(path), "/proc/%d", (int)getpid());
+  int fd = ::open(path, O_RDONLY);
+  if (fd < 0) return;
+  int n = 0;
+  if (::ioctl(fd, PIOCNMAP, &n) == 0 && n > 0) {
+    size_t bytes = (size_t)(n + 2) * sizeof(prmap_t);
+    prmap_t* map = (prmap_t*)permit_forbidden_function::malloc(bytes);
+    if (map != nullptr) {
+      memset(map, 0, bytes);
+      if (::ioctl(fd, PIOCMAP, map) == 0) {
+        for (int i = 0; i <= n && map[i].pr_size != 0; i++) {
+          address lo = (address)map[i].pr_vaddr;
+          if ((map[i].pr_mflags & MA_EXEC) != 0 && !CodeCache::contains(lo)) {
+            pcs_add_object_of(lo);
+          }
+        }
+      }
+      permit_forbidden_function::free(map);
+    }
+  }
+  ::close(fd);
+}
+
 static void pcs_dump() {
   struct prof off;
   off.pr_base = nullptr; off.pr_size = 0; off.pr_off = 0; off.pr_scale = 0;
@@ -466,6 +528,7 @@ static void pcs_dump() {
   ::fprintf(f, "# PCSampleFile (os_irix.cpp): tools/jitprof.py\n");
   ::fprintf(f, "pid %d\n", (int)::getpid());
   ::fprintf(f, "tick_us %ld\n", (long)pcs_tick.tv_usec);
+  ::fprintf(f, "window %.1f %.1f\n", pcs_armed_at, os::elapsedTime());
   ::fprintf(f, "overflow %u\n", pcs_overflow[0]);
   for (int i = 0; i < pcs_nregions; i++) {
     PCSampleRegion* r = &pcs_regions[i];
@@ -481,38 +544,38 @@ static void pcs_dump() {
       }
     }
   }
+  // The machine code of the code-cache blobs with at least 0.1% of the code cache's samples
+  // (jitprof.py --annotate disassembles them): "code START HEXBYTES".
+  PCSampleRegion* cc = &pcs_regions[0];
+  size_t nb = cc->size / cc->bucket_bytes;
+  uint64_t total = 0;
+  for (size_t k = 0; k < nb; k++) total += cc->counts[k];
+  uint64_t threshold = MAX2((uint64_t)2, total / 1000);
+  address last_dumped = nullptr;
+  for (size_t k = 0; k < nb; k++) {
+    if (cc->counts[k] == 0) continue;
+    address pc = cc->base + k * cc->bucket_bytes;
+    CodeBlob* cb = CodeCache::find_blob(pc);
+    if (cb == nullptr || cb->code_begin() == last_dumped) continue;
+    uint64_t sum = 0;
+    size_t k1 = (size_t)(cb->code_begin() - cc->base) / cc->bucket_bytes;
+    size_t k2 = MIN2(nb, (size_t)(cb->code_end() - cc->base) / cc->bucket_bytes + 1);
+    for (size_t j = k1; j < k2; j++) sum += cc->counts[j];
+    if (sum < threshold || cb->code_size() > 1024 * 1024) continue;
+    last_dumped = cb->code_begin();
+    ::fprintf(f, "code 0x%lx ", (unsigned long)cb->code_begin());
+    for (address a = cb->code_begin(); a < cb->code_end(); a++) ::fprintf(f, "%02x", *a);
+    ::fprintf(f, "\n");
+  }
   ::fclose(f);
 }
 
-static void pcs_start() {
-  if (PCSampleFile == nullptr || pcs_started) return;
-  pcs_started = true;
-  if (!Arguments::copy_expand_pid(PCSampleFile, strlen(PCSampleFile), pcs_file, sizeof(pcs_file))) {
-    return;
-  }
-  // The code cache: reserved, not all used; untouched buckets cost no memory.
-  pcs_add_region("codecache", CodeCache::low_bound(),
-                 pointer_delta(CodeCache::high_bound(), CodeCache::low_bound(), 1), 16, 0, "-");
-  // libjvm's executable segment, from its program headers (mapped with the first segment).
-  Dl_info dli;
-  if (dladdr(CAST_FROM_FN_PTR(void*, pcs_start), &dli) != 0 && dli.dli_fbase != nullptr) {
-    const Elf64_Ehdr* eh = (const Elf64_Ehdr*)dli.dli_fbase;
-    if (memcmp(eh->e_ident, ELFMAG, SELFMAG) == 0 && eh->e_ident[EI_CLASS] == ELFCLASS64) {
-      const Elf64_Phdr* ph = (const Elf64_Phdr*)((const char*)eh + eh->e_phoff);
-      uint64_t first = UINT64_MAX;
-      for (int i = 0; i < eh->e_phnum; i++) {
-        if (ph[i].p_type == PT_LOAD && ph[i].p_vaddr < first) first = ph[i].p_vaddr;
-      }
-      for (int i = 0; i < eh->e_phnum; i++) {
-        if (ph[i].p_type == PT_LOAD && (ph[i].p_flags & PF_X)) {
-          address text = (address)dli.dli_fbase + (ph[i].p_vaddr - first);
-          pcs_add_region("libjvm", text, ph[i].p_memsz, 8, ph[i].p_vaddr, dli.dli_fname);
-          break;
-        }
-      }
-    }
-  }
-  struct prof pr[3];
+// (Re)start sprofil over the regions known now: at the start (or after PCSampleDelay), and
+// after each library load (os::dll_load). The buckets keep their counts across restarts.
+static void pcs_arm() {
+  pthread_mutex_lock(&pcs_lock);
+  pcs_scan_objects();
+  struct prof pr[PCS_MAX_REGIONS + 1];
   int n = 0;
   for (int i = 0; i < pcs_nregions; i++, n++) {
     PCSampleRegion* r = &pcs_regions[i];
@@ -524,14 +587,47 @@ static void pcs_start() {
   pr[n].pr_base = pcs_overflow; pr[n].pr_size = sizeof(pcs_overflow);
   pr[n].pr_off = 0; pr[n].pr_scale = 0x0002;     // the overflow bucket: last
   n++;
-  if (sprofil(pr, n, &pcs_tick, PROF_UINT | PROF_FAST) != 0 &&
-      sprofil(pr, n, &pcs_tick, PROF_UINT) != 0) {
+  // PROF_FAST (1 ms ticks) is opt-in: with it, Minecraft on biggreen twice died with user
+  // registers (at, a2, t3) zeroed between two instructions in the interpreter, 36 and 137 s
+  // into sampling; without the sampler it never has. Suspected kernel bug, not proven.
+  if (sprofil(pr, n, &pcs_tick, PROF_UINT | (PCSampleFast ? PROF_FAST : 0)) != 0) {
     log_warning(os)("PCSampleFile: sprofil failed (%s)", os::strerror(errno));
+  } else {
+    if (!pcs_armed) pcs_armed_at = os::elapsedTime();
+    pcs_armed = true;
+    log_info(os)("PCSampleFile %s: %d regions, a sample every %ld us", pcs_file, pcs_nregions,
+                 (long)pcs_tick.tv_usec);
+  }
+  pthread_mutex_unlock(&pcs_lock);
+}
+
+static void* pcs_delay_thread(void*) {
+  ::sleep((unsigned)PCSampleDelay);
+  pcs_arm();
+  return nullptr;
+}
+
+static void pcs_start() {
+  if (PCSampleFile == nullptr || pcs_started) return;
+  pcs_started = true;
+  if (!Arguments::copy_expand_pid(PCSampleFile, strlen(PCSampleFile), pcs_file, sizeof(pcs_file))) {
     return;
   }
+  // The code cache: reserved, not all used; untouched buckets cost no memory.
+  pcs_add_region("codecache", CodeCache::low_bound(),
+                 pointer_delta(CodeCache::high_bound(), CodeCache::low_bound(), 1), 16, 0, "-");
+  pcs_add_object_of(CAST_FROM_FN_PTR(address, pcs_start));      // libjvm first
   ::atexit(pcs_dump);
-  log_info(os)("PCSampleFile %s: %d regions, a sample every %ld us", pcs_file, pcs_nregions,
-               (long)pcs_tick.tv_usec);
+  if (PCSampleDelay > 0) {
+    pthread_t tid;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_create(&tid, &attr, pcs_delay_thread, nullptr);
+    pthread_attr_destroy(&attr);
+  } else {
+    pcs_arm();
+  }
 }
 
 bool os::create_thread(Thread* thread, ThreadType thr_type,
@@ -876,6 +972,7 @@ void * os::dll_load(const char *filename, char *ebuf, int ebuflen) {
   // and rld satisfies a DT_NEEDED with an object that is already loaded.
   void* result = os::Irix::dlopen_helper(filename, RTLD_LAZY | RTLD_GLOBAL, ebuf, ebuflen);
   if (result != nullptr) {
+    if (pcs_armed) pcs_arm();                    // -XX:PCSampleFile: sample the new objects too
     return result;
   }
 
@@ -1088,6 +1185,11 @@ void os::jvm_path(char *buf, jint buflen) {
 // count against RLIMIT_VMEM (RLIMIT_AS), 2 GB by default.
 
 static char* zero_mmap(char* addr, size_t size, int prot, int flags) {
+  // A MAP_FIXED mapping this low would cover page 0, which implicit null checks need unmapped
+  // (a null store then succeeds silently). Seen once in Minecraft on biggreen (2026-12-03).
+  if ((flags & MAP_FIXED) != 0 && (uintptr_t)addr < 0x100000) {
+    fatal("zero_mmap: MAP_FIXED at " PTR_FORMAT " (size %zu, prot %d)", p2i(addr), size, prot);
+  }
   return (char*)::mmap(addr, size, prot, MAP_PRIVATE | flags, os::Irix::dev_zero_fd(), 0);
 }
 

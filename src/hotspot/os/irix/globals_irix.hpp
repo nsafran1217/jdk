@@ -45,6 +45,16 @@
           "at exit (%p: the pid). Implies DumpPerfMapAtExit, which "    \
           "names the compiled code: tools/jitprof.py")                  \
                                                                         \
+  product(intx, PCSampleDelay, 0, DIAGNOSTIC,                           \
+          "With PCSampleFile: start sampling this many seconds after "  \
+          "VM start (leave out the warm-up)")                           \
+          range(0, 86400)                                               \
+                                                                        \
+  product(bool, PCSampleFast, false, DIAGNOSTIC,                        \
+          "With PCSampleFile: sample every 1 ms (sprofil PROF_FAST) "   \
+          "instead of every clock tick (10 ms). Suspected of corrupting"\
+          " user registers on IRIX (os_irix.cpp)")                      \
+                                                                        \
   AARCH64_ONLY(develop(bool, AssertWXAtThreadSync, true,                \
           "Conservatively check W^X thread state at possible safepoint" \
           "or handshake"))
