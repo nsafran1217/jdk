@@ -985,10 +985,9 @@ void *os::Irix::dlopen_helper(const char *filename, int mode, char *ebuf, int eb
 // (tools/gate/FINDINGS.md "Page 0 and the GL libraries"). C2's implicit null checks turn
 // ordinary "if (x == null)" tests into faults; one read a klass of 0 from page 0, took a
 // class_check trap, and the interpreter then stored through null (Minecraft, 2026-12-04). So
-// when page 0 appears: turn ImplicitNullChecks off (C2 then tests explicitly; ciEnv refuses
-// to install a compile that started with it on) and deoptimize the C2 code compiled so far.
-// The interpreter's and C1's null checks still rely on the fault, but they only fire for real
-// NullPointerExceptions: in a thread with page 0 those read 0 / store into it instead.
+// when page 0 appears: turn ImplicitNullChecks off (C2 and C1 then test explicitly; ciEnv
+// refuses to install a compile that started with it on) and deoptimize the C1 and C2 code
+// compiled so far. The interpreter and the stubs test explicitly always (b32bb1e2099).
 static bool irix_signals_installed = false;      // SafeFetch needs the VM's SIGSEGV handler
 
 static void irix_check_page_zero(const char* after) {
@@ -1013,7 +1012,7 @@ static void irix_check_page_zero(const char* after) {
       NMethodIterator iter(NMethodIterator::not_unloading);
       while (iter.next()) {
         nmethod* nm = iter.method();
-        if (nm->is_compiled_by_c2()) {
+        if (nm->is_compiled_by_c1() || nm->is_compiled_by_c2()) {
           deopt_scope.mark(nm);
           marked++;
         }
@@ -1021,7 +1020,7 @@ static void irix_check_page_zero(const char* after) {
     }
     deopt_scope.deoptimize_marked();
     log_info(os)("page 0 is mapped (rld, loading %s: OpenGL's per-thread data): "
-                 "ImplicitNullChecks off, %d C2 methods deoptimized", after, marked);
+                 "ImplicitNullChecks off, %d compiled methods deoptimized", after, marked);
   } else {
     FLAG_SET_ERGO(ImplicitNullChecks, false);
     log_info(os)("page 0 is mapped (rld, loading %s): ImplicitNullChecks off", after);

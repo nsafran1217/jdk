@@ -64,6 +64,16 @@ private:
 
   void deoptimize_trap(CodeEmitInfo *info);
 
+  // C1's null checks on field and array accesses are implicit (the access faults in page 0)
+  // while ImplicitNullChecks is on. On IRIX rld maps page 0 for OpenGL, loads and stores through
+  // null then don't fault, and os_irix.cpp turns the flag off (and deoptimizes the C1 and C2
+  // code so far); from then on C1 tests the base and branches to the NPE stub.
+  static bool explicit_null_checks() { return !ImplicitNullChecks; }
+  void explicit_null_check(Register obj, CodeEmitInfo* info);
+  // A memory access's null check: explicit as above, else the debug info for the fault at the
+  // next instruction.
+  void null_check_for_access(LIR_Address* addr, CodeEmitInfo* info);
+
   enum {
     // call stub: CompiledDirectCall::to_interp_stub_size() (MIPS: no trampolines):
     // li48 xmethod (4) + li48 $at; jr; nop (6)

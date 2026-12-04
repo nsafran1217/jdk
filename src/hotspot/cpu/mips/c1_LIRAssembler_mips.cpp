@@ -575,7 +575,7 @@ void LIR_Assembler::const2mem(LIR_Opr src, LIR_Opr dest, BasicType type, CodeEmi
       insn = &MacroAssembler::sd;  // unreachable
   }
   if (info != nullptr) {
-    add_debug_info_for_null_check_here(info);
+    null_check_for_access(to_addr, info);
   }
   (_masm->*insn)(zr, as_Address(to_addr), t0);
 }
@@ -672,6 +672,11 @@ void LIR_Assembler::reg2mem(LIR_Opr src, LIR_Opr dest, BasicType type, LIR_Patch
     } else {
       compressed_src = src->as_register();
     }
+  }
+
+  if (info != nullptr && explicit_null_checks() && to_addr->base()->is_valid()) {
+    explicit_null_check(to_addr->base()->as_pointer_register(), info);
+    info = nullptr;
   }
 
   int null_check_here = code_offset();
@@ -793,7 +798,7 @@ void LIR_Assembler::mem2reg(LIR_Opr src, LIR_Opr dest, BasicType type, LIR_Patch
   }
 
   if (info != nullptr) {
-    add_debug_info_for_null_check_here(info);
+    null_check_for_access(from_addr, info);
   }
 
   int null_check_here = code_offset();
@@ -1530,10 +1535,27 @@ void LIR_Assembler::emit_load_klass(LIR_OpLoadKlass* op) {
 
   CodeEmitInfo* info = op->info();
   if (info != nullptr) {
-    add_debug_info_for_null_check_here(info);
+    if (explicit_null_checks()) {
+      explicit_null_check(obj, info);
+    } else {
+      add_debug_info_for_null_check_here(info);
+    }
   }
 
   __ load_klass(result, obj);
+}
+
+void LIR_Assembler::explicit_null_check(Register obj, CodeEmitInfo* info) {
+  ImplicitNullCheckStub* npe = add_debug_info_for_null_check_here(info);
+  __ beqz(obj, *npe->entry(), /* is_far */ true);
+}
+
+void LIR_Assembler::null_check_for_access(LIR_Address* addr, CodeEmitInfo* info) {
+  if (explicit_null_checks() && addr->base()->is_valid()) {
+    explicit_null_check(addr->base()->as_pointer_register(), info);
+  } else {
+    add_debug_info_for_null_check_here(info);
+  }
 }
 
 void LIR_Assembler::emit_profile_call(LIR_OpProfileCall* op) {
@@ -2137,7 +2159,11 @@ void LIR_Assembler::typecheck_lir_store(LIR_OpTypeCheck* op, bool should_profile
     __ beqz(value, done);
   }
 
-  add_debug_info_for_null_check_here(op->info_for_exception());
+  if (explicit_null_checks()) {
+    explicit_null_check(array, op->info_for_exception());
+  } else {
+    add_debug_info_for_null_check_here(op->info_for_exception());
+  }
   __ load_klass(k_RInfo, array);
   __ load_klass(klass_RInfo, value);
 

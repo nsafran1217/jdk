@@ -1659,6 +1659,14 @@ void LIRGenerator::do_StoreIndexed(StoreIndexed* x) {
     array_store_check(value.result(), array.result(), store_check_info, x->profiled_method(), x->profiled_bci());
   }
 
+  // IRIX/MIPS: with ImplicitNullChecks off (a library mapped page 0, os_irix.cpp) the back end
+  // tests an access's base register for null, but an oop array store's address is resolved into
+  // a register first (ModRefBarrierSetC1::resolve_address): test the array itself.
+  if (null_check_info != nullptr && !ImplicitNullChecks) {
+    __ null_check(array.result(), null_check_info);
+    null_check_info = nullptr;
+  }
+
   DecoratorSet decorators = IN_HEAP | IS_ARRAY;
   if (x->check_boolean()) {
     decorators |= C1_MASK_BOOLEAN;
