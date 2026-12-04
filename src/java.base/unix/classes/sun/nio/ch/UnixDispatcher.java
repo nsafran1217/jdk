@@ -27,6 +27,7 @@ package sun.nio.ch;
 
 import java.io.FileDescriptor;
 import java.io.IOException;
+import jdk.internal.util.OperatingSystem;
 
 abstract class UnixDispatcher extends NativeDispatcher {
 
@@ -37,6 +38,13 @@ abstract class UnixDispatcher extends NativeDispatcher {
 
     @Override
     void implPreClose(FileDescriptor fd, long reader, long writer) throws IOException {
+        if (OperatingSystem.isIrix()) {
+            // IRIX's dup2 waits for the threads blocked on fd: signal them while it does
+            preCloseAndSignal0(fd,
+                    NativeThread.isNativeThread(reader) ? reader : 0,
+                    NativeThread.isNativeThread(writer) ? writer : 0);
+            return;
+        }
         preClose0(fd);
         if (NativeThread.isNativeThread(reader))
             NativeThread.signal(reader);
@@ -47,6 +55,9 @@ abstract class UnixDispatcher extends NativeDispatcher {
     private static native void close0(FileDescriptor fd) throws IOException;
 
     private static native void preClose0(FileDescriptor fd) throws IOException;
+
+    private static native void preCloseAndSignal0(FileDescriptor fd, long reader, long writer)
+        throws IOException;
 
     static native void init();
 
