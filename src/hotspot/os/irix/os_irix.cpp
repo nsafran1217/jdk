@@ -58,6 +58,7 @@
 #include "runtime/perfMemory.hpp"
 #include "runtime/safefetch.hpp"
 #include "runtime/deoptimization.hpp"
+#include <sys/pmo.h>
 #include "code/nmethod.hpp"
 #include "runtime/semaphore.hpp"
 #include "runtime/sharedRuntime.hpp"
@@ -1609,6 +1610,30 @@ extern "C" {
 }
 
 // this is called _after_ the global arguments have been parsed
+// -XX:IrixPageSize: large pages, as dplace(1) -data_pagesize/-stack_pagesize does (dplace
+// itself can't run the launcher: its libdplace needs MIPSpro's _fdata/_edata). Set as the
+// default policy for data and stack memory before the heap and code cache are reserved; the
+// kernel falls back to 16 KB pages when no large page is free. With 16 KB pages the R12000's
+// 64-entry TLB (two pages each) covers 2 MB: Minecraft spent ~16% of its cycles in TLB misses.
+static void irix_set_page_size() {
+  if (IrixPageSize == 0 || IrixPageSize == os::vm_page_size()) {
+    return;
+  }
+  policy_set_t ps;
+  pm_filldefault(&ps);
+  ps.page_size = IrixPageSize;
+  pmo_handle_t pm = pm_create(&ps);
+  if (pm < 0) {
+    warning("IrixPageSize=%zu: pm_create failed (%s)", (size_t)IrixPageSize, os::strerror(errno));
+    return;
+  }
+  if (pm_setdefault(pm, MEM_DATA) < 0 || pm_setdefault(pm, MEM_STACK) < 0) {
+    warning("IrixPageSize=%zu: pm_setdefault failed (%s)", (size_t)IrixPageSize, os::strerror(errno));
+    return;
+  }
+  log_info(os)("IrixPageSize: %zuK pages for new data and stack mappings", (size_t)IrixPageSize / K);
+}
+
 jint os::init_2(void) {
   // The thread that creates the VM (the launcher's main thread) also needs gradual
   // underflow (os_irix_<cpu>.cpp).
@@ -1625,6 +1650,7 @@ jint os::init_2(void) {
     return JNI_ERR;
   }
   irix_signals_installed = true;
+  irix_set_page_size();
   irix_check_page_zero("the launcher's libraries");
 
   // Check and sets minimum stack sizes against command line options

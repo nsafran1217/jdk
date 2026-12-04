@@ -52,8 +52,15 @@
                                                                         \
   product(bool, PCSampleFast, false, DIAGNOSTIC,                        \
           "With PCSampleFile: sample every 1 ms (sprofil PROF_FAST) "   \
-          "instead of every clock tick (10 ms). Suspected of corrupting"\
-          " user registers on IRIX (os_irix.cpp)")                      \
+          "instead of every clock tick (10 ms). The kernel's fast path "\
+          "is unlocked and leaves the fast clock running (os_irix.cpp)")\
+                                                                        \
+  product(size_t, IrixPageSize, 0,                                      \
+          "IRIX: the page size to ask the kernel for in data and stack "\
+          "mappings created after VM start (heap, code cache, "         \
+          "metaspace, malloc): pm_setdefault, like dplace(1) "          \
+          "-data_pagesize. 0: the system's (16 KB). Sizes the kernel "  \
+          "has enabled: sysmp MPSA_LPGSTATS (64K on an Octane)")        \
                                                                         \
   AARCH64_ONLY(develop(bool, AssertWXAtThreadSync, true,                \
           "Conservatively check W^X thread state at possible safepoint" \
