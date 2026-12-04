@@ -185,6 +185,10 @@ AC_DEFUN_ONCE([JDKOPT_SETUP_JDK_OPTIONS],
   if test "x$OPENJDK_TARGET_OS" = xaix ; then
     INCLUDE_SA=false
   fi
+  # IRIX: no SA port (no libsaproc: no <link.h>, /proc is the SVR4 ioctl kind).
+  if test "x$OPENJDK_TARGET_OS" = xirix ; then
+    INCLUDE_SA=false
+  fi
   if test "x$OPENJDK_TARGET_CPU" = xs390x ; then
     INCLUDE_SA=false
   fi
@@ -1031,6 +1035,10 @@ AC_DEFUN_ONCE([JDKOPT_SETUP_FALLBACK_LINKER],
   FALLBACK_LINKER_DEFAULT=false
 
   if HOTSPOT_CHECK_JVM_VARIANT(zero); then
+    FALLBACK_LINKER_DEFAULT=true
+  fi
+  # IRIX: no native N64 downcall ABI; java.lang.foreign goes through libffi.
+  if test "x$OPENJDK_TARGET_OS" = xirix; then
     FALLBACK_LINKER_DEFAULT=true
   fi
 
