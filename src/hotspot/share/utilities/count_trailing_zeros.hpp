@@ -42,7 +42,28 @@
 /*****************************************************************************
  * GCC and compatible (including Clang)
  *****************************************************************************/
-#if defined(TARGET_COMPILER_gcc)
+#if defined(TARGET_COMPILER_gcc) && defined(MIPS64) && !defined(__mips_isa_rev)
+
+// MIPS IV has no count-zeros instruction, and GCC's __builtin_ctz calls libgcc's
+// __ctzdi2/__ctzsi2 (a table walk a byte at a time): 5% of the VM's time on biggreen with C2
+// compiling (Minecraft). A de Bruijn multiply: isolate the lowest set bit, multiply, look up.
+inline unsigned count_trailing_zeros_32(uint32_t x) {
+  static const uint8_t table[32] = {
+    0, 1, 28, 2, 29, 14, 24, 3, 30, 22, 20, 15, 25, 17, 4, 8,
+    31, 27, 13, 23, 21, 19, 16, 7, 26, 12, 18, 6, 11, 5, 10, 9 };
+  return table[(uint32_t)((x & (0u - x)) * 0x077CB531u) >> 27];
+}
+
+inline unsigned count_trailing_zeros_64(uint64_t x) {
+  static const uint8_t table[64] = {
+    0, 1, 56, 2, 57, 49, 28, 3, 61, 58, 42, 50, 38, 29, 17, 4,
+    62, 47, 59, 36, 45, 43, 51, 22, 53, 39, 33, 30, 24, 18, 12, 5,
+    63, 55, 48, 27, 60, 41, 37, 16, 46, 35, 44, 21, 52, 32, 23, 11,
+    54, 26, 40, 15, 34, 20, 31, 10, 25, 14, 19, 9, 13, 8, 7, 6 };
+  return table[((x & (0 - x)) * UINT64_C(0x03f79d71b4ca8b09)) >> 58];
+}
+
+#elif defined(TARGET_COMPILER_gcc)
 
 inline unsigned count_trailing_zeros_32(uint32_t x) {
   return __builtin_ctz(x);
