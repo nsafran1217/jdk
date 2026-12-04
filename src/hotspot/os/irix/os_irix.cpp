@@ -674,6 +674,18 @@ bool os::create_thread(Thread* thread, ThreadType thr_type,
   }
   int status = pthread_attr_setstacksize(&attr, stack_size);
   assert_status(status == 0, status, "pthread_attr_setstacksize");
+  // -XX:+IrixBoundThreads: a Java thread gets its own kernel execution vehicle. libpthread is
+  // M:N, and libGL keeps per-thread data in page 0, which rld maps MAP_LOCAL ("should not be
+  // used with pthreads", pthreads(5)): after a fork from another thread an unbound thread
+  // loses it, and its next GL call faults at 0x1028 (Minecraft 1.5.2's Display.create after
+  // LWJGL ran xrandr; tools/gate/glpage.c: 1242 of 2000 probes faulted, bound 0).
+  if (IrixBoundThreads && thr_type == os::java_thread) {
+    status = pthread_attr_setscope(&attr, PTHREAD_SCOPE_BOUND_NP);
+    if (status != 0) {
+      log_warning(os, thread)("IrixBoundThreads: pthread_attr_setscope(PTHREAD_SCOPE_BOUND_NP) failed (%s)",
+                              os::errno_name(status));
+    }
+  }
 
   ThreadState state;
 

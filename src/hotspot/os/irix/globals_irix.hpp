@@ -62,6 +62,14 @@
           "-data_pagesize. 0: the system's (16 KB). Sizes the kernel "  \
           "has enabled: sysmp MPSA_LPGSTATS (64K on an Octane)")        \
                                                                         \
+  product(bool, IrixBoundThreads, false,                                \
+          "IRIX: create Java threads as bound pthreads "                \
+          "(PTHREAD_SCOPE_BOUND_NP: each on its own kernel execution "  \
+          "vehicle, not multiplexed). Threads that use OpenGL need "    \
+          "it: libGL's per-thread page (page 0, which rld maps "        \
+          "MAP_LOCAL) vanishes from an unbound thread when another "    \
+          "thread forks (tools/gate/glpage.c, 2026-12-04)")             \
+                                                                        \
   AARCH64_ONLY(develop(bool, AssertWXAtThreadSync, true,                \
           "Conservatively check W^X thread state at possible safepoint" \
           "or handshake"))
