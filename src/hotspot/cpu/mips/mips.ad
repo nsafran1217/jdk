@@ -4030,6 +4030,24 @@ instruct loadB(iRegINoSp dst, memory mem)
   ins_pipe(iload_reg_mem);
 %}
 
+// Allocation prefetch (AllocatePrefetchStyle 1): pref 1 ("store": fetch the line exclusive)
+// ahead of the new TLAB top, so the stores that initialize the next objects find their lines.
+// On biggreen a 256-byte allocation in fresh memory took 1316 ns; with a pref per 128-byte
+// line 512 bytes ahead, 816 ns (tools/gate/FINDINGS.md). pref never faults.
+instruct prefetchalloc(memory mem)
+%{
+  match(PrefetchAllocation mem);
+
+  ins_cost(ALU_COST);
+  format %{ "pref  1, $mem\t# prefetch for store, #@prefetchalloc" %}
+
+  ins_encode %{
+    __ pref(1, Address(as_Register($mem$$base), $mem$$disp));
+  %}
+
+  ins_pipe(iload_prefetch);
+%}
+
 // Load Byte (8 bit signed) into long
 instruct loadB2L(iRegLNoSp dst, memory mem)
 %{

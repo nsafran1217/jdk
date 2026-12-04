@@ -111,12 +111,31 @@ void VM_Version::initialize() {
   // Only the linear secondary-supers scan is ported (macroAssembler_mips.cpp).
   FLAG_SET_DEFAULT(UseSecondarySupersTable, false);
 
-  // pref exists but no stub uses it yet.
+#ifndef COMPILER2
+  // Only C2 prefetches allocations (below).
   FLAG_SET_DEFAULT(AllocatePrefetchDistance, 0);
-
-#ifdef COMPILER2
-  // No PrefetchAllocation instruct in mips.ad (riscv's needs Zicbop).
-  FLAG_SET_DEFAULT(AllocatePrefetchStyle, 0);
+#else
+  // C2's allocation prefetch (mips.ad prefetchalloc: pref 1): one pref per 128-byte secondary
+  // cache line, from 512 bytes past the TLAB top (style 3: line-aligned), 6 lines per array and
+  // 1 per instance allocation. Measured on biggreen: fresh-memory initialization 38% faster in C
+  // (allocpf.c); 64-byte steps or load prefetches (pref 0) are worse. AllocBench (256 elements,
+  // with the unrolled zero_words): new byte[] 1819 -> 1349 ns, new char[] 3411 -> 2532 ns,
+  // clone 1975 -> 1490 ns, new Object unchanged; style 1 or fewer lines gain less.
+  if (FLAG_IS_DEFAULT(AllocatePrefetchStyle)) {
+    FLAG_SET_DEFAULT(AllocatePrefetchStyle, 3);
+  }
+  if (FLAG_IS_DEFAULT(AllocatePrefetchDistance)) {
+    FLAG_SET_DEFAULT(AllocatePrefetchDistance, 512);
+  }
+  if (FLAG_IS_DEFAULT(AllocatePrefetchStepSize)) {
+    FLAG_SET_DEFAULT(AllocatePrefetchStepSize, 128);
+  }
+  if (FLAG_IS_DEFAULT(AllocatePrefetchLines)) {
+    FLAG_SET_DEFAULT(AllocatePrefetchLines, 6);
+  }
+  if (FLAG_IS_DEFAULT(AllocateInstancePrefetchLines)) {
+    FLAG_SET_DEFAULT(AllocateInstancePrefetchLines, 1);
+  }
   // No vector unit.
   FLAG_SET_DEFAULT(UseSuperWord, false);
   FLAG_SET_DEFAULT(MaxVectorSize, 0);

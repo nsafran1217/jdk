@@ -2407,15 +2407,31 @@ void MacroAssembler::set_narrow_klass(Register dst, Klass* k) {
 
 // ClearArray: store zero doublewords. Returns the code position (riscv returns nullptr when
 // a stub could not be emitted; there is none here).
+// cnt % 4 words one at a time, then four per iteration; each loop's pointer step runs in its
+// branch's delay slot. 7 instructions per 32 bytes (was 20); ptr and cnt are killed.
 address MacroAssembler::zero_words(Register ptr, Register cnt) {
   assert_different_registers(ptr, cnt, rscratch);
-  Label loop, done;
-  beqz(cnt, done);
-  bind(loop);
+  Label loop1, loop4, by4, done;
+  Assembler::andi(rscratch, cnt, 3);
+  beqz(rscratch, by4);
+  bind(loop1);
   sd(zr, Address(ptr, 0));
-  addi(ptr, ptr, wordSize);
-  addi(cnt, cnt, -1);
-  bnez(cnt, loop);
+  daddiu(rscratch, rscratch, -1);
+  daddiu(cnt, cnt, -1);
+  bnez(rscratch, loop1);
+  into_delay_slot();
+  daddiu(ptr, ptr, wordSize);
+  bind(by4);
+  beqz(cnt, done);
+  bind(loop4);
+  sd(zr, Address(ptr, 0));
+  sd(zr, Address(ptr, wordSize));
+  sd(zr, Address(ptr, 2 * wordSize));
+  sd(zr, Address(ptr, 3 * wordSize));
+  daddiu(cnt, cnt, -4);
+  bnez(cnt, loop4);
+  into_delay_slot();
+  daddiu(ptr, ptr, 4 * wordSize);
   bind(done);
   return pc();
 }

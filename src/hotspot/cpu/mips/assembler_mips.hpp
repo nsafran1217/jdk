@@ -392,6 +392,13 @@ class Assembler : public AbstractAssembler {
   // can replace its nop (used where an instruction must run in the slot, e.g. setting
   // the return address register).
   address delay_slot() const { return pc() - instruction_size; }
+  // Put the next instruction emitted in the delay slot of the branch just emitted, in place
+  // of its nop. Only where nothing (a label, a relocation, a recorded pc) can refer to the
+  // slot: right after the branch, in hand-written sequences.
+  void into_delay_slot() {
+    assert(*(uint32_t*)delay_slot() == 0, "a nop in the delay slot expected");
+    code_section()->set_end(delay_slot());
+  }
 };
 
 #endif // CPU_MIPS_ASSEMBLER_MIPS_HPP
