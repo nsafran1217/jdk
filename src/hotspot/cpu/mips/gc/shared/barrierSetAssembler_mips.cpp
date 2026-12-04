@@ -256,8 +256,13 @@ void BarrierSetAssembler::nmethod_entry_barrier(MacroAssembler* masm, Label* slo
 
   __ la(t0, *guard);            // relocated with the code (internal word)
   __ lwu(t0, Address(t0, 0));
+  // Thread::_nmethod_disarmed_guard_value is a uint64_t holding the zero-extended 32-bit
+  // value: load all of it (as ppc and s390 do). riscv's lwu reads the low half there; on
+  // big-endian it read the high half, always 0, so a disarmed nmethod (guard = the GC phase,
+  // >= 1) took the slow path on every call after the first full GC, and the barrier never ran
+  // when armed.
   Address thread_disarmed_addr(xthread, in_bytes(bs_nm->thread_disarmed_guard_value_offset()));
-  __ lwu(t1, thread_disarmed_addr);
+  __ ld(t1, thread_disarmed_addr);
 
   if (slow_path == nullptr) {
     Label skip_barrier;
